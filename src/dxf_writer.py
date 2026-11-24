@@ -174,6 +174,7 @@ def write_list_nesting_dxf(
     group_results: list,
     output_path: str,
     unit_system: str = "metric",
+    block_gap: float = 300.0,
 ) -> None:
     """将清单排板结果写为 DXF。
 
@@ -193,7 +194,7 @@ def write_list_nesting_dxf(
         doc.layers.add(name)
 
     COLS = 6
-    GAP = 300
+    GAP = float(block_gap)
     max_width = max(
         (sheet.width for _, _, result in group_results for sheet in result.sheets),
         default=2400.0,

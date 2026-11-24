@@ -8,7 +8,11 @@ description，所以写出的排板 DXF 里 GROUP 一直是空的；重复编号
 import ezdxf
 from shapely.geometry import Polygon
 
-from src.dxf_writer import write_nested_dxf, write_numbered_parts_dxf
+from src.dxf_writer import (
+    write_list_nesting_dxf,
+    write_nested_dxf,
+    write_numbered_parts_dxf,
+)
 from src.models import NestingResult, Part, Sheet
 
 
@@ -116,3 +120,31 @@ def test_nested_dxf_border_uses_board_size_not_packing_area(tmp_path):
     write_nested_dxf(result, str(output), board_size=(1000.0, 800.0))
 
     assert _border_size(ezdxf.readfile(output)) == (1000.0, 800.0)
+
+
+def test_list_nesting_dxf_uses_configurable_block_gap(tmp_path):
+    first = _result([_part(1, "P-0001")])
+    second = NestingResult(
+        sheets=[Sheet(index=1, width=1200, height=800, thickness=20, parts=[])],
+        unit="metric",
+        total_parts=0,
+        total_sheets=1,
+        total_part_area=0.0,
+        total_sheet_area=1200 * 800,
+    )
+    output = tmp_path / "list_blocks.dxf"
+
+    write_list_nesting_dxf(
+        [("ST-1", [], first), ("ST-1", [], second)],
+        str(output),
+        block_gap=50,
+    )
+
+    origins = sorted(
+        min(point[0] for point in entity.get_points("xy"))
+        for entity in ezdxf.readfile(output).modelspace()
+        if entity.dxftype() == "LWPOLYLINE"
+        and entity.dxf.layer == "SHEET_BORDER"
+        and len(list(entity.get_points("xy"))) >= 4
+    )
+    assert origins[:2] == [0.0, 1250.0]
