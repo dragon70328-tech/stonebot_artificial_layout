@@ -47,14 +47,22 @@ clearance deficit is reported but never silently adds another sheet.
 ## Harness portability
 
 The plugin publishes a portable Agent contract at
-`stonebot://agent-contract`. It has two tool profiles:
+`stonebot://agent-contract`. It has three tool profiles:
 
 - `full`: Codex or a Harness with a reliable multi-step tool loop.
-- `compact`: weaker Harnesses, using `stonebot_advance_until_gate` at each
-  explicit human gate.
+- `compact`: lower-level Harnesses that can select business tools but should
+  use `stonebot_advance_until_gate` for each explicit human gate.
+- `minimal`: weak models or highly constrained Harnesses, exposing only the
+  drawing review, correction, nesting configuration, gate, status and delivery
+  tools.
 
-Both profiles call the same `PluginJobService`, workflow state machine and
+All profiles call the same `PluginJobService`, workflow state machine and
 verification code.
+
+Every tool publishes an `outputSchema`, and the initialized MCP server reports
+the current schema/version/tool-profile contract digest. `next_actions` is
+filtered to tools available in the active profile, so a weak model is never
+directed to a hidden tool.
 
 The target adapter matrix is Codex, DeepSeek Harness, Claude Code and Kimi Code.
 Codex and DeepSeek Harness are the current reference implementations. A new

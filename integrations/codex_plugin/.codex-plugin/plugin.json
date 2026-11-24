@@ -1,6 +1,6 @@
 {
   "name": "stonebot-artificial-stone-layout",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Conversational DXF review and nesting through the deterministic Stonebot workflow, with explicit human confirmation gates.",
   "author": {
     "name": "Stonebot"

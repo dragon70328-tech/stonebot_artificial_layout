@@ -1,0 +1,94 @@
+# MCP 与独立 SaaS 双轨路线
+
+状态：2026-11-24 确立
+
+## 总原则
+
+两条产品路径共享同一套 StoneBot Core 和同一份工具契约：
+
+```text
+外部 MCP Host ─┐
+SaaS Harness ──┼─> 统一 Tool Gateway -> PluginJobService -> StoneBot Core
+CLI/API ────────┘
+```
+
+不允许 SaaS Harness 复制识别、排板、校验、修正或交付逻辑，也不允许它绕过
+MCP 工具契约直接调用内部实现。
+
+## 第一轨：完成 MCP
+
+### MCP v1 已完成
+
+- MCP stdio 传输；
+- JSON-RPC 2.0；
+- 工具发现和调用；
+- 三类业务工具档：
+  - `full`：完整多步 Host；
+  - `compact`：使用统一 gate 工具的中间层；
+  - `minimal`：弱模型/强约束 Host；
+- 工具输入 Schema 和输出 Schema；
+- read-only、destructive、idempotent、open-world 注解；
+- 结构化错误、`next_actions` 和文本回退；
+- 按当前工具档过滤 `next_actions`；
+- 插件版本、MCP 契约版本和契约摘要；
+- Agent contract 资源和任务资源。
+
+### MCP v1 剩余门禁
+
+1. 远程 Streamable HTTP MCP 传输；
+2. 多租户认证和工具参数自动绑定租户；
+3. 长任务 progress notification、取消和恢复；
+4. tool call 审计、幂等键和重复调用保护；
+5. Codex、DSH、Claude Code、Kimi Code 的共享黄金用例；
+6. 同一输入在不同 Host 下的板数、编号、验证结果和交付摘要一致。
+
+满足以上门禁后，MCP 才能称为 v1 完成。
+
+## 第二轨：独立 SaaS Harness
+
+MCP 完成前，SaaS 只做接入准备，不复制业务状态机。
+
+### SaaS Harness v1 范围
+
+- `ModelProvider` 抽象；
+- OpenAI-compatible、BYOK 和租户级模型配置；
+- 对话上下文裁剪和结构化上下文包；
+- 工具档选择；
+- `Observe -> Plan -> Execute -> Verify`；
+- 有界 `Diagnose -> Replan -> Retry`；
+- Token、耗时、步骤和成本预算；
+- 人工确认门不可绕过；
+- 结构化审计和可回放轨迹；
+- 模型不可用时失败关闭或降级到结构化操作。
+
+### SaaS 业务 UI
+
+- 用户上传 DXF；
+- 查看审图问题和视觉证据；
+- 确认编号图；
+- 确认排板板数；
+- 提交自由文本修正；
+- 比较排板 revision；
+- 选择目录并下载两张 DXF；
+- 查看任务、模型调用、错误和人工操作历史。
+
+## 开发顺序
+
+1. 完成 MCP 远程传输和租户认证。
+2. 完成 MCP progress/cancel/audit。
+3. 完成 Codex 与 DSH 的 MCP v1 黄金用例。
+4. 接入并验证 Claude Code、Kimi Code。
+5. 开始 SaaS `ModelProvider` 和 BYOK。
+6. 完成有界自修复 Harness。
+7. 完成 SaaS 对话 UI、成本和审计页面。
+8. 完成部署、监控、备份、限流和恢复演练。
+
+## 双轨共享验收
+
+- 业务结果只由 Core 产生；
+- 所有生产写入经过工具和阶段门禁；
+- 所有成功都基于结构化验证和回读；
+- 所有修正生成不可变 revision；
+- 所有更新和任务都可回退；
+- 客户数据不进入 Git；
+- 模型和 Host 的差异不能改变业务结果。

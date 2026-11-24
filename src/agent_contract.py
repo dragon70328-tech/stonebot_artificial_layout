@@ -8,11 +8,14 @@ whether they drive the tool loop themselves.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
 
 from src.plugin_protocol import (
+    COMMON_TOOL_OUTPUT_SCHEMA,
+    MCP_CONTRACT_VERSION,
     PLUGIN_VERSION,
     SCHEMA_VERSION,
     TOOL_DEFINITIONS,
@@ -81,6 +84,32 @@ TOOL_PROFILES: dict[str, list[str]] = {
         "stonebot_list_jobs",
         "stonebot_cancel_job",
     ],
+    "minimal": [
+        "stonebot_analyze_drawing",
+        "stonebot_configure_nesting",
+        "stonebot_list_drawing_issues",
+        "stonebot_list_correction_targets",
+        "stonebot_correct_drawing",
+        "stonebot_rename_panels",
+        "stonebot_advance_until_gate",
+        "stonebot_choose_output_directory",
+        "stonebot_get_agent_contract",
+        "stonebot_job_status",
+        "stonebot_license_status",
+        "stonebot_cancel_job",
+    ],
+}
+
+_PROFILE_RECOMMENDATIONS = {
+    "full": "Codex or a Harness with a reliable multi-step tool loop",
+    "compact": (
+        "A stronger lower-level Harness that can select business-level "
+        "tools but should use one gate command per human decision"
+    ),
+    "minimal": (
+        "A weak model or highly constrained Harness that should advance "
+        "one explicit human gate at a time"
+    ),
 }
 
 
@@ -91,10 +120,29 @@ def tool_definitions_for_profile(
         raise ValueError(f"unknown tool profile: {profile}")
     allowed = set(TOOL_PROFILES[profile])
     return [
-        tool
+        {
+            **tool,
+            "outputSchema": COMMON_TOOL_OUTPUT_SCHEMA,
+        }
         for tool in TOOL_DEFINITIONS
         if tool["name"] in allowed
     ]
+
+
+def tool_contract_digest(profile: str = "full") -> str:
+    payload = {
+        "schema_version": MCP_CONTRACT_VERSION,
+        "plugin_version": PLUGIN_VERSION,
+        "profile": profile,
+        "tools": tool_definitions_for_profile(profile),
+    }
+    raw = json.dumps(
+        payload,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
 def openai_tool_definitions(
@@ -118,32 +166,19 @@ def agent_contract(profile: str = "full") -> dict[str, Any]:
     if profile not in TOOL_PROFILES:
         raise ValueError(f"unknown tool profile: {profile}")
     return {
-        "schema_version": SCHEMA_VERSION,
+        "schema_version": MCP_CONTRACT_VERSION,
         "plugin_version": PLUGIN_VERSION,
         "workflow_version": "1.0.0",
         "name": "stonebot-artificial-stone-layout",
         "tool_profile": profile,
+        "contract_digest": tool_contract_digest(profile),
         "tools": tool_definitions_for_profile(profile),
         "tool_profiles": {
             name: {
                 "tool_names": names,
-                "recommended_for": recommended,
+                "recommended_for": _PROFILE_RECOMMENDATIONS[name],
             }
-            for name, names, recommended in [
-                (
-                    "full",
-                    TOOL_PROFILES["full"],
-                    "Codex or a Harness with a reliable multi-step tool loop",
-                ),
-                (
-                    "compact",
-                    TOOL_PROFILES["compact"],
-                    (
-                        "A lower-level Harness with limited context or "
-                        "simpler tool orchestration"
-                    ),
-                ),
-            ]
+            for name, names in TOOL_PROFILES.items()
         },
         "workflow": {
             "stages": [

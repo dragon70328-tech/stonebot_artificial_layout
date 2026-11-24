@@ -19,9 +19,11 @@ from typing import Any, TextIO
 from src.agent_contract import (
     TOOL_PROFILES,
     tool_definitions_for_profile,
+    tool_contract_digest,
 )
 from src.plugin_protocol import (
     MCP_PROTOCOL_VERSION,
+    MCP_CONTRACT_VERSION,
     PLUGIN_VERSION,
     SCHEMA_VERSION,
     tool_result,
@@ -142,6 +144,13 @@ class MCPServer:
                 "name": "stonebot-artificial-stone-layout",
                 "version": PLUGIN_VERSION,
             },
+            "_meta": {
+                "stonebot/schemaVersion": MCP_CONTRACT_VERSION,
+                "stonebot/toolProfile": self.tool_profile,
+                "stonebot/contractDigest": tool_contract_digest(
+                    self.tool_profile
+                ),
+            },
             "instructions": (
                 "Use Stonebot tools for all drawing and nesting work. "
                 "Never infer a successful geometric result from prose; "
@@ -249,6 +258,7 @@ class MCPServer:
         # redirected to stderr while an invocation is in progress.
         with redirect_stdout(sys.stderr):
             payload = handler(arguments)
+        payload = self._filter_profile_actions(payload)
         is_error = (
             isinstance(payload, dict)
             and (
@@ -257,6 +267,25 @@ class MCPServer:
             )
         )
         return tool_result(payload, is_error=is_error)
+
+    def _filter_profile_actions(self, value: Any) -> Any:
+        allowed = set(TOOL_PROFILES[self.tool_profile])
+        if isinstance(value, dict):
+            return {
+                key: (
+                    [
+                        item
+                        for item in current
+                        if isinstance(item, str) and item in allowed
+                    ]
+                    if key == "next_actions" and isinstance(current, list)
+                    else self._filter_profile_actions(current)
+                )
+                for key, current in value.items()
+            }
+        if isinstance(value, list):
+            return [self._filter_profile_actions(item) for item in value]
+        return value
 
     def _list_resources(self, _params: dict[str, Any]) -> dict[str, Any]:
         jobs = self.service.list_jobs({}).get("jobs", [])
@@ -299,8 +328,8 @@ class MCPServer:
                     "uriTemplate": "stonebot://agent-contract/{profile}",
                     "name": "Stonebot Agent Contract profile",
                     "description": (
-                        "Portable Stonebot contract for the full or compact "
-                        "Harness tool profile."
+                        "Portable Stonebot contract for a Stonebot Harness "
+                        "tool profile."
                     ),
                     "mimeType": "application/json",
                 },

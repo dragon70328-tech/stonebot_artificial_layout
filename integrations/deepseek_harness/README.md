@@ -60,7 +60,7 @@ Verified on 2026-10-29 against DeepSeek Harness Desktop 0.2.1-rc.3:
   `total: 0`, and an empty job list without reading any files.
 - the model called `stonebot_analyze_drawing` on a real Chinese-path DXF and
   returned 6 panels, 4 holes, 0 audit issues and the `audited` human gate.
-- plugin `0.2.2` blocks automatic numbering when text labels exist but no
+- plugin `0.2.3` blocks automatic numbering when text labels exist but no
   panel receives an original number, preventing arbitrary closed frames from
   being reported as audited panels.
 

@@ -11,9 +11,34 @@ from __future__ import annotations
 from typing import Any
 
 
-PLUGIN_VERSION = "0.2.2"
+PLUGIN_VERSION = "0.2.3"
 SCHEMA_VERSION = "0.1.0"
+MCP_CONTRACT_VERSION = "0.2.0"
 MCP_PROTOCOL_VERSION = "2025-06-18"
+
+COMMON_TOOL_OUTPUT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": True,
+    "properties": {
+        "ok": {"type": "boolean"},
+        "job_id": {"type": "string"},
+        "stage": {"type": "string"},
+        "blocked": {"type": "boolean"},
+        "confirmation_required": {"type": "boolean"},
+        "next_actions": {
+            "type": "array",
+            "items": {"type": "string"},
+        },
+        "errors": {
+            "type": "array",
+            "items": {"type": "string"},
+        },
+        "error": {
+            "type": "object",
+            "additionalProperties": True,
+        },
+    },
+}
 
 
 def _object_schema(

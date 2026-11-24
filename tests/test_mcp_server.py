@@ -4,7 +4,12 @@ import io
 import json
 from pathlib import Path
 
-from src.agent_contract import TOOL_PROFILES, agent_contract
+from src.agent_contract import (
+    TOOL_PROFILES,
+    agent_contract,
+    tool_contract_digest,
+    tool_definitions_for_profile,
+)
 from src.mcp_server import MCPServer, serve_stdio
 from src.plugin_protocol import TOOL_DEFINITIONS
 
@@ -89,6 +94,8 @@ def test_mcp_initialize_and_tool_discovery():
 
     assert initialized["result"]["protocolVersion"] == "2025-06-18"
     assert initialized["result"]["capabilities"]["tools"]
+    assert initialized["result"]["_meta"]["stonebot/toolProfile"] == "full"
+    assert initialized["result"]["_meta"]["stonebot/contractDigest"]
     assert {
         tool["name"] for tool in listed["result"]["tools"]
     } == {tool["name"] for tool in TOOL_DEFINITIONS}
@@ -105,7 +112,7 @@ def test_dsh_plugin_exposes_localized_product_name():
         (plugin_root / "package.json").read_text(encoding="utf-8")
     )
 
-    assert manifest["version"] == "0.2.2"
+    assert manifest["version"] == "0.2.3"
     assert "locale" in manifest["files"]
     for language in ("en", "zh"):
         locale = json.loads(
@@ -378,6 +385,47 @@ def test_compact_profile_uses_high_level_gate_tool():
         rejected["result"]["structuredContent"]["error"]["code"]
         == "TOOL_NOT_IN_PROFILE"
     )
+
+
+def test_minimal_profile_exposes_only_gate_driven_tools():
+    server = MCPServer(FakeService(), tool_profile="minimal")
+
+    listed = server.handle(
+        {
+            "jsonrpc": "2.0",
+            "id": 12,
+            "method": "tools/list",
+            "params": {},
+        }
+    )
+    status = server.handle(
+        {
+            "jsonrpc": "2.0",
+            "id": 13,
+            "method": "tools/call",
+            "params": {
+                "name": "stonebot_job_status",
+                "arguments": {"job_id": "job-1"},
+            },
+        }
+    )
+
+    names = {tool["name"] for tool in listed["result"]["tools"]}
+    assert names == set(TOOL_PROFILES["minimal"])
+    assert "stonebot_advance_until_gate" in names
+    assert "stonebot_confirm_drawing" not in names
+    actions = status["result"]["structuredContent"]["next_actions"]
+    assert actions == []
+
+
+def test_tool_contract_has_output_schema_and_stable_digest():
+    definitions = tool_definitions_for_profile("minimal")
+    contract = agent_contract("minimal")
+
+    assert definitions
+    assert all("outputSchema" in tool for tool in definitions)
+    assert contract["contract_digest"] == tool_contract_digest("minimal")
+    assert set(contract["tool_profiles"]) == {"full", "compact", "minimal"}
 
 
 def test_agent_contract_resource_is_harness_neutral():

@@ -120,6 +120,7 @@ stonebot_artificial_layout/
 | `docs/saas-architecture-goal.md` | 平台长期架构与五个支柱（判断代码改动的标准） |
 | `docs/core-scope.md` | StoneBot Core 的 DXF 输入边界及外部 PDF 项目交付要求 |
 | `docs/recovery-and-rollback.md` | Git、任务版本、私有夹具和任意时间恢复的能力边界 |
+| `docs/mcp-and-saas-roadmap.md` | MCP 优先、SaaS Harness 后续的双轨路线和验收门禁 |
 | `docs/saas-setup.md` | 当前搭建/运行/环境变量/租户认证 |
 | `docs/drawing-intake-subsystem.md` | 读图子系统设计（DXF 唯一输入） |
 | `docs/insert-block-recognition.md` | INSERT/嵌套块/MINSERT 展开规则与画像开关 |
