@@ -11,3 +11,5 @@ def test_mcp_business_results_match_across_profiles_and_remote_transport():
         "dsh_compact",
         "remote_minimal",
     }
+    assert result["host_adapters"]["codex_launcher_minimal"]["ok"] is True
+    assert result["host_adapters"]["dsh_adapter_compact"]["ok"] is True

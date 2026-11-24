@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -18,6 +19,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from src import http_api  # noqa: E402
+from src.agent_contract import TOOL_PROFILES  # noqa: E402
 from src.mcp_server import MCPServer  # noqa: E402
 from src.plugin_service import PluginJobService  # noqa: E402
 
@@ -267,6 +269,98 @@ def _run_remote(root: Path) -> dict[str, Any]:
             os.environ["STONEBOT_TENANT_API_KEYS"] = old_keys
 
 
+def _check_codex_launcher(root: Path) -> dict[str, Any]:
+    launcher = (
+        PROJECT_ROOT
+        / "integrations"
+        / "codex_plugin"
+        / "scripts"
+        / "launch_mcp.py"
+    )
+    environment = os.environ.copy()
+    environment["STONEBOT_MCP_DATA_ROOT"] = str(root / "codex-launcher")
+    requests = [
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18"},
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/list",
+            "params": {},
+        },
+    ]
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-X",
+            "utf8",
+            str(launcher),
+            "--tool-profile",
+            "minimal",
+        ],
+        cwd=PROJECT_ROOT,
+        env=environment,
+        input="".join(
+            json.dumps(item, ensure_ascii=False) + "\n"
+            for item in requests
+        ),
+        text=True,
+        encoding="utf-8",
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=30,
+        check=False,
+    )
+    responses = [
+        json.loads(line)
+        for line in completed.stdout.splitlines()
+        if line.strip()
+    ]
+    names = (
+        {
+            tool["name"]
+            for tool in responses[-1]["result"]["tools"]
+        }
+        if len(responses) >= 2
+        else set()
+    )
+    return {
+        "returncode": completed.returncode,
+        "tool_profile": "minimal",
+        "tools_match": names == set(TOOL_PROFILES["minimal"]),
+        "ok": completed.returncode == 0
+        and names == set(TOOL_PROFILES["minimal"]),
+    }
+
+
+def _check_dsh_adapter() -> dict[str, Any]:
+    adapter_path = (
+        PROJECT_ROOT
+        / "integrations"
+        / "deepseek_harness"
+        / "adapter.json"
+    )
+    adapter = json.loads(adapter_path.read_text(encoding="utf-8"))
+    command = list(adapter.get("command") or [])
+    ok = (
+        adapter.get("transport") == "mcp_stdio"
+        and adapter.get("requested_tool_profile") == "compact"
+        and "src.mcp_server" in command
+        and "compact" in command
+        and adapter.get("fallback", {}).get("gate_tool")
+        == "stonebot_advance_until_gate"
+    )
+    return {
+        "ok": ok,
+        "version": adapter.get("version"),
+        "tool_profile": adapter.get("requested_tool_profile"),
+    }
+
+
 def run_conformance() -> dict[str, Any]:
     with tempfile.TemporaryDirectory(
         prefix="stonebot_mcp_conformance_"
@@ -276,6 +370,10 @@ def run_conformance() -> dict[str, Any]:
             "codex_full": _run_direct("full", root / "codex"),
             "dsh_compact": _run_direct("compact", root / "dsh"),
             "remote_minimal": _run_remote(root / "remote"),
+        }
+        host_adapters = {
+            "codex_launcher_minimal": _check_codex_launcher(root),
+            "dsh_adapter_compact": _check_dsh_adapter(),
         }
     reference = cases["codex_full"]
     mismatches = {
@@ -287,9 +385,14 @@ def run_conformance() -> dict[str, Any]:
         if name != "codex_full" and signature != reference
     }
     return {
-        "ok": not mismatches,
+        "ok": not mismatches
+        and all(
+            item.get("ok")
+            for item in host_adapters.values()
+        ),
         "cases": cases,
         "mismatches": mismatches,
+        "host_adapters": host_adapters,
     }
 
 

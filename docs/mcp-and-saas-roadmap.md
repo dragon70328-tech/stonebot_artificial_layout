@@ -35,14 +35,16 @@ MCP 工具契约直接调用内部实现。
 
 ### MCP v1 剩余门禁
 
-1. Codex、DSH、Claude Code、Kimi Code 在真实 Host UI 中执行共享黄金用例；
-2. 远程 MCP 作业与 REST `/jobs` 使用统一任务存储。
+1. Claude Code、Kimi Code 在真实 Host UI 中执行共享黄金用例；
+2. Codex 与 DSH 真实 Host UI 的人工验收仍保留为发布步骤；
+3. 远程 MCP 作业与 REST `/jobs` 使用统一任务存储。
 
 已完成：stdin/stdout 之外的远程 `/mcp` 会话、多租户认证、租户绑定、
 受控 input/output 路径、operator 角色门禁、租户产物下载、持久化调用审计
 和幂等重放、远程输入文件 URI、租户产物 URI、SSE progress、子进程执行和
 真实进程终止式取消、跨服务重启可恢复的持久化 MCP session，以及
-full/compact/remote-minimal 的合成业务一致性门禁。
+full/compact/remote-minimal 的合成业务一致性门禁、Codex 启动器检查和
+DSH 适配声明检查。
 
 满足以上门禁后，MCP 才能称为 v1 完成。
 

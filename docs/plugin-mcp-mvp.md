@@ -69,7 +69,9 @@ python -X utf8 scripts\check_mcp_conformance.py `
 runs one synthetic drawing through `full`, `compact` and remote `minimal`
 transports and compares stages, parts, holes, numbered parts, sheet count,
 yield, validation errors and artifact types. It verifies tool-contract
-consistency; it does not replace manual acceptance in each Host UI.
+consistency. It also launches the Codex plugin launcher with the `minimal`
+profile and checks the DSH adapter declaration. It does not replace manual
+acceptance in each Host UI.
 
 Every tool publishes an `outputSchema`, and the initialized MCP server reports
 the current schema/version/tool-profile contract digest. `next_actions` is
