@@ -52,7 +52,9 @@ def main(argv: list[str] | None = None) -> int:
         "restart_required": False,
     }
     exit_code = 0 if result.healthy else 1
-    if not result.healthy and args.auto_rollback:
+    if result.healthy:
+        installer.acknowledge_health(expected_version)
+    elif args.auto_rollback:
         if not args.public_key_file:
             parser.error("--public-key-file is required with --auto-rollback")
         public_key = public_key_from_base64(

@@ -103,6 +103,10 @@ python -X utf8 scripts\install_update.py `
 除非显式传入 `--allow-no-data-backup`，安装器要求用户选择备份目录。备份发生在
 staging 自检通过之后、版本激活之前；备份失败则不激活更新。
 
+数据快照和 `current.json` 切换期间，安装器必须持有 Runtime 单实例锁。若服务仍在
+运行，安装器返回退出码 `2`，不会激活新版本。可用 `--wait-lock-seconds` 等待服务
+正常停止。
+
 备份使用 SQLite 在线备份 API，并生成逐文件 SHA-256 清单：
 
 ```powershell
@@ -164,6 +168,9 @@ python -X utf8 scripts\verify_release_health.py `
 - `0`：健康且运行版本与 `current.json` 一致；
 - `1`：健康失败，未执行回退；
 - `2`：健康失败且已切换回上一版，启动器必须重启 Runtime。
+
+激活时会写入 `updates/pending_health.json`。健康检查成功后才清除该标记；
+自动或手动回退也会清除它。启动器应在标记存在时拒绝恢复业务任务。
 
 ## 尚未完成
 

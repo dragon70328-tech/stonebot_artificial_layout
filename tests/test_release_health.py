@@ -136,3 +136,33 @@ def test_failed_health_can_roll_back_and_requests_restart(tmp_path):
 
     assert exit_code == 2
     assert installer.read_current()["active"]["version"] == "1.0.0"
+    assert not layout.pending_health_path.exists()
+
+
+def test_successful_health_clears_pending_marker(
+    tmp_path,
+    health_url,
+    monkeypatch,
+):
+    monkeypatch.setattr(_HealthHandler, "version", "1.0.0")
+    layout = LocalRuntimeLayout.resolve(tmp_path / "runtime-root")
+    installer = UpdateInstaller(layout)
+    private = Ed25519PrivateKey.generate()
+    _install_release(tmp_path, installer, private, "1.0.0")
+    assert layout.pending_health_path.is_file()
+
+    exit_code = verify_release_health(
+        [
+            "--root",
+            str(layout.root),
+            "--health-url",
+            health_url,
+            "--attempts",
+            "1",
+            "--interval",
+            "0",
+        ]
+    )
+
+    assert exit_code == 0
+    assert not layout.pending_health_path.exists()

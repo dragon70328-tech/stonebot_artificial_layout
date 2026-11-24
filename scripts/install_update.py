@@ -12,7 +12,12 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.local_runtime import LocalRuntimeLayout, read_data_version  # noqa: E402
+from src.local_runtime import (  # noqa: E402
+    LocalRuntimeLayout,
+    RuntimeAlreadyRunning,
+    acquire_runtime_instance,
+    read_data_version,
+)
 from src.release_manifest import public_key_from_base64  # noqa: E402
 from src.release_selftest import staged_release_selftest  # noqa: E402
 from src.runtime_snapshot import create_runtime_snapshot  # noqa: E402
@@ -47,6 +52,12 @@ def main(argv: list[str] | None = None) -> int:
         "--allow-no-data-backup",
         action="store_true",
         help="Explicitly allow activation without a data snapshot.",
+    )
+    parser.add_argument(
+        "--wait-lock-seconds",
+        type=float,
+        default=0.0,
+        help="How long to wait for the Runtime to stop before activation.",
     )
     args = parser.parse_args(argv)
 
@@ -120,16 +131,27 @@ def main(argv: list[str] | None = None) -> int:
         public_key,
         self_test=staged_release_selftest,
     )
-    snapshot = (
-        create_runtime_snapshot(
+    try:
+        with acquire_runtime_instance(
             layout,
-            args.backup_dir,
-            label=f"pre-update-{manifest.version}",
+            timeout_seconds=max(0.0, args.wait_lock_seconds),
+        ):
+            snapshot = (
+                create_runtime_snapshot(
+                    layout,
+                    args.backup_dir,
+                    label=f"pre-update-{manifest.version}",
+                )
+                if args.backup_dir is not None
+                else None
+            )
+            pointer = installer.activate(manifest, public_key)
+    except RuntimeAlreadyRunning:
+        print(
+            "StoneBot Runtime is still running; stop it before activation",
+            file=sys.stderr,
         )
-        if args.backup_dir is not None
-        else None
-    )
-    pointer = installer.activate(manifest, public_key)
+        return 2
     print(
         json.dumps(
             {

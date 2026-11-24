@@ -129,6 +129,10 @@ class LocalRuntimeLayout:
         return self.updates_dir / "manifests"
 
     @property
+    def pending_health_path(self) -> Path:
+        return self.updates_dir / "pending_health.json"
+
+    @property
     def current_release_path(self) -> Path:
         return self.root / "current.json"
 

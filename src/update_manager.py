@@ -343,6 +343,7 @@ class UpdateInstaller:
             "release_directory": str(version_dir),
         }
         self._write_current(pointer)
+        self._write_pending_health(active, pointer.get("previous"))
         return pointer
 
     def available_releases(
@@ -449,7 +450,25 @@ class UpdateInstaller:
             "release_directory": str(version_dir),
         }
         self._write_current(pointer)
+        self.layout.pending_health_path.unlink(missing_ok=True)
         return pointer
+
+    def acknowledge_health(self, version: str) -> None:
+        """Clear the pending marker only when the running version matches."""
+        path = self.layout.pending_health_path
+        if not path.is_file():
+            raise UpdateError("no pending release health confirmation")
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise UpdateError(f"invalid pending health marker: {exc}") from exc
+        expected = str((payload.get("active") or {}).get("version") or "")
+        if expected != str(version):
+            raise UpdateError(
+                "health confirmation version does not match pending release: "
+                f"expected {expected}, observed {version}"
+            )
+        path.unlink(missing_ok=True)
 
     def read_current(self) -> dict:
         path = self.layout.current_release_path
@@ -524,6 +543,30 @@ class UpdateInstaller:
         temporary = path.with_suffix(path.suffix + f".{uuid.uuid4().hex}.tmp")
         temporary.write_text(
             json.dumps(pointer, ensure_ascii=False, indent=2, sort_keys=True)
+            + "\n",
+            encoding="utf-8",
+        )
+        os.replace(temporary, path)
+
+    def _write_pending_health(
+        self,
+        active: dict,
+        previous: dict | None,
+    ) -> None:
+        path = self.layout.pending_health_path
+        temporary = path.with_suffix(path.suffix + f".{uuid.uuid4().hex}.tmp")
+        temporary.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "created_at": _utc_now(),
+                    "active": active,
+                    "previous": previous,
+                },
+                ensure_ascii=False,
+                indent=2,
+                sort_keys=True,
+            )
             + "\n",
             encoding="utf-8",
         )
