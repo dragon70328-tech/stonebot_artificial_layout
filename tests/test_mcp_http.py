@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import ezdxf
@@ -8,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from src import http_api
+from src.mcp_executor import RemoteToolExecutor
 
 
 @pytest.fixture(autouse=True)
@@ -358,3 +361,139 @@ def test_remote_mcp_input_upload_returns_tenant_uri(remote_client, tmp_path):
     payload = response.json()
     assert payload["file_uri"].startswith("stonebot://remote-input/")
     assert "dxf_path" not in payload
+
+
+def test_remote_mcp_cancel_notification_targets_running_call(
+    remote_client,
+    monkeypatch,
+):
+    session_id = _initialize(remote_client)
+    observed = {}
+
+    def cancel(**kwargs):
+        observed.update(kwargs)
+        return True
+
+    monkeypatch.setattr(http_api._REMOTE_MCP_EXECUTOR, "cancel", cancel)
+    response = remote_client.post(
+        "/mcp",
+        headers={
+            **_headers(),
+            "Mcp-Session-Id": session_id,
+        },
+        json={
+            "jsonrpc": "2.0",
+            "method": "notifications/cancelled",
+            "params": {
+                "requestId": "request-7",
+                "reason": "user changed their mind",
+            },
+        },
+    )
+
+    assert response.status_code == 202
+    assert observed == {
+        "tenant_id": "alpha",
+        "session_id": session_id,
+        "request_id": "request-7",
+        "reason": "user changed their mind",
+    }
+
+
+def test_remote_mcp_progress_returns_sse_notifications(remote_client):
+    session_id = _initialize(remote_client)
+    response = remote_client.post(
+        "/mcp",
+        headers={
+            **_headers(),
+            "Mcp-Session-Id": session_id,
+            "Accept": "application/json, text/event-stream",
+        },
+        json={
+            "jsonrpc": "2.0",
+            "id": "progress-1",
+            "method": "tools/call",
+            "params": {
+                "name": "stonebot_get_agent_contract",
+                "arguments": {"profile": "minimal"},
+                "_meta": {
+                    "progressToken": "progress-token-1",
+                },
+            },
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert "notifications/progress" in response.text
+    assert '"progressToken":"progress-token-1"' in response.text
+    assert '"id":"progress-1"' in response.text
+
+
+def test_remote_mcp_cancel_terminates_process(
+    remote_client,
+    tmp_path,
+    monkeypatch,
+):
+    project = tmp_path / "project"
+    scripts = project / "scripts"
+    scripts.mkdir(parents=True)
+    (scripts / "remote_mcp_worker.py").write_text(
+        "import time\ntime.sleep(30)\n",
+        encoding="utf-8",
+    )
+    executor = RemoteToolExecutor(project)
+    monkeypatch.setattr(http_api, "_REMOTE_MCP_EXECUTOR", executor)
+    session_id = _initialize(remote_client)
+    request = {
+        "jsonrpc": "2.0",
+        "id": "cancel-request",
+        "method": "tools/call",
+        "params": {
+            "name": "stonebot_configure_nesting",
+            "arguments": {
+                "job_id": "job-1",
+                "width_mm": 3200,
+                "height_mm": 1600,
+            },
+        },
+    }
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(
+            remote_client.post,
+            "/mcp",
+            headers={
+                **_headers(),
+                "Mcp-Session-Id": session_id,
+            },
+            json=request,
+        )
+        deadline = time.monotonic() + 5
+        while not executor._calls and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert executor._calls
+        cancelled = remote_client.post(
+            "/mcp",
+            headers={
+                **_headers(),
+                "Mcp-Session-Id": session_id,
+            },
+            json={
+                "jsonrpc": "2.0",
+                "method": "notifications/cancelled",
+                "params": {
+                    "requestId": "cancel-request",
+                    "reason": "test cancel",
+                },
+            },
+        )
+        response = future.result(timeout=10)
+
+    assert cancelled.status_code == 202
+    payload = response.json()
+    assert payload["result"]["isError"] is True
+    assert (
+        payload["result"]["structuredContent"]["error"]["code"]
+        == "CALL_CANCELLED"
+    )

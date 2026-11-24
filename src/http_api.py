@@ -8,6 +8,7 @@ daemon thread so the web process stays responsive.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -56,6 +57,7 @@ from src.llm_client import LLMError
 from src.mcp_remote import TenantBoundPluginService
 from src.mcp_server import MCPServer
 from src.mcp_audit import MCPToolCallStore, audit_record
+from src.mcp_executor import RemoteToolExecutor
 from src.recognition_contracts import FeedbackScope
 from src.nesting_contracts import (
     OversizeMode,
@@ -1210,6 +1212,7 @@ _REMOTE_MCP_MAX_SESSIONS = 256
 _TOOL_DEFINITIONS_BY_NAME = {
     str(tool["name"]): tool for tool in TOOL_DEFINITIONS
 }
+_REMOTE_MCP_EXECUTOR = RemoteToolExecutor(PROJECT_ROOT)
 
 
 @asynccontextmanager
@@ -1284,6 +1287,112 @@ def _prune_remote_mcp_sessions(now: float) -> None:
             _REMOTE_MCP_SESSIONS.pop(session_id, None)
 
 
+def _mcp_tool_error(
+    message: dict[str, Any],
+    code: str,
+    detail: str,
+) -> dict[str, Any]:
+    return {
+        "jsonrpc": "2.0",
+        "id": message.get("id"),
+        "result": tool_result(
+            {
+                "ok": False,
+                "error": {"code": code, "message": detail},
+            },
+            is_error=True,
+        ),
+    }
+
+
+def _finalize_mcp_tool_call(
+    *,
+    payload: dict[str, Any],
+    call_store: MCPToolCallStore,
+    tenant_id: str,
+    session_id: str,
+    message: dict[str, Any],
+    tool_name: str,
+    arguments: dict[str, Any],
+    key: str,
+    replayed: bool,
+    write_idempotency: bool,
+    started: float,
+) -> dict[str, Any]:
+    if (
+        write_idempotency
+        and key
+        and isinstance(payload, dict)
+        and "result" in payload
+    ):
+        audit = audit_record(
+            tenant_id=tenant_id,
+            session_id=session_id,
+            request_id=message.get("id"),
+            tool=tool_name,
+            arguments=arguments,
+            response=payload,
+            duration_ms=(time.perf_counter() - started) * 1000,
+            replayed=False,
+        )
+        call_store.finish(
+            tool=tool_name,
+            arguments=arguments,
+            key=key,
+            response=payload,
+            status=str(audit["status"]),
+        )
+    if isinstance(payload, dict) and "result" in payload:
+        audit = audit_record(
+            tenant_id=tenant_id,
+            session_id=session_id,
+            request_id=message.get("id"),
+            tool=tool_name,
+            arguments=arguments,
+            response=payload,
+            duration_ms=(time.perf_counter() - started) * 1000,
+            replayed=replayed,
+        )
+        try:
+            call_store.append_audit(audit)
+        except OSError as exc:
+            return {
+                "jsonrpc": "2.0",
+                "id": message.get("id"),
+                "error": {
+                    "code": -32603,
+                    "message": "MCP audit write failed",
+                    "data": {"type": type(exc).__name__},
+                },
+            }
+    return payload
+
+
+def _sse_json(payload: dict[str, Any]) -> str:
+    return (
+        "event: message\n"
+        f"data: {json.dumps(payload, ensure_ascii=False, separators=(',', ':'))}\n\n"
+    )
+
+
+def _sse_progress(
+    token: Any,
+    progress: float,
+    message: str,
+) -> str:
+    return _sse_json(
+        {
+            "jsonrpc": "2.0",
+            "method": "notifications/progress",
+            "params": {
+                "progressToken": token,
+                "progress": round(progress, 3),
+                "message": message,
+            },
+        }
+    )
+
+
 @app.post("/mcp")
 async def remote_mcp_endpoint(
     request: Request,
@@ -1354,91 +1463,192 @@ async def remote_mcp_endpoint(
         )
         if not read_only:
             _require_role(tenant, "operator")
-
-    call_started = time.perf_counter()
-    call_store = MCPToolCallStore(_remote_tenant_root(tenant.tenant_id))
-    idempotency_key = ""
-    replayed = False
-    if method == "tools/call":
+    elif method == "notifications/cancelled":
         params = message.get("params") or {}
-        arguments = params.get("arguments") or {}
-        tool_name = str(params.get("name") or "")
-        idempotency_key = call_store.extract_key(params)
-        try:
-            idempotency = call_store.begin(
-                tool=tool_name,
-                arguments=arguments,
-                key=idempotency_key,
-            )
-            if idempotency and idempotency.get("status") == "complete":
-                payload = idempotency["response"]
-                replayed = True
-                result = dict(payload.get("result") or {})
-                result["_meta"] = {
-                    **(result.get("_meta") or {}),
-                    "stonebot/replayed": True,
-                }
-                payload = {**payload, "result": result}
-            else:
-                payload = server.handle(message)
-        except StonebotProtocolError as exc:
-            payload = {
-                "jsonrpc": "2.0",
-                "id": message.get("id"),
-                "result": tool_result(exc.to_dict(), is_error=True),
-            }
-        if (
-            not replayed
-            and idempotency_key
-            and isinstance(payload, dict)
-            and "result" in payload
-        ):
-            audit = audit_record(
+        if isinstance(params, dict):
+            _REMOTE_MCP_EXECUTOR.cancel(
                 tenant_id=tenant.tenant_id,
                 session_id=session_id,
-                request_id=message.get("id"),
-                tool=tool_name,
-                arguments=arguments,
-                response=payload,
-                duration_ms=(time.perf_counter() - call_started) * 1000,
-                replayed=False,
+                request_id=params.get("requestId"),
+                reason=str(params.get("reason") or "client cancelled"),
             )
-            call_store.finish(
-                tool=tool_name,
-                arguments=arguments,
-                key=idempotency_key,
-                response=payload,
-                status=str(audit["status"]),
-            )
-        if isinstance(payload, dict) and "result" in payload:
-            audit = audit_record(
-                tenant_id=tenant.tenant_id,
-                session_id=session_id,
-                request_id=message.get("id"),
-                tool=tool_name,
-                arguments=arguments,
-                response=payload,
-                duration_ms=(time.perf_counter() - call_started) * 1000,
-                replayed=replayed,
-            )
-            try:
-                call_store.append_audit(audit)
-            except OSError as exc:
-                payload = {
-                    "jsonrpc": "2.0",
-                    "id": message.get("id"),
-                    "error": {
-                        "code": -32603,
-                        "message": "MCP audit write failed",
-                        "data": {"type": type(exc).__name__},
-                    },
-                }
-    else:
-        payload = server.handle(message)
+
     headers = {
         "Mcp-Session-Id": session_id,
         "MCP-Protocol-Version": MCP_PROTOCOL_VERSION,
     }
+    if method != "tools/call":
+        payload = server.handle(message)
+        if payload is None:
+            return Response(status_code=202, headers=headers)
+        return JSONResponse(payload, headers=headers)
+
+    call_started = time.perf_counter()
+    call_store = MCPToolCallStore(_remote_tenant_root(tenant.tenant_id))
+    params = message.get("params") or {}
+    arguments = params.get("arguments") or {}
+    tool_name = str(params.get("name") or "")
+    meta = params.get("_meta") if isinstance(params, dict) else {}
+    progress_token = (
+        meta.get("progressToken")
+        if isinstance(meta, dict)
+        else None
+    )
+    idempotency_key = call_store.extract_key(params)
+    replayed = False
+    write_idempotency = False
+    try:
+        idempotency = call_store.begin(
+            tool=tool_name,
+            arguments=arguments,
+            key=idempotency_key,
+        )
+        write_idempotency = bool(
+            idempotency and idempotency.get("status") == "running"
+        )
+        if idempotency and idempotency.get("status") == "complete":
+            payload = idempotency["response"]
+            replayed = True
+            result = dict(payload.get("result") or {})
+            result["_meta"] = {
+                **(result.get("_meta") or {}),
+                "stonebot/replayed": True,
+            }
+            payload = {**payload, "result": result}
+            payload = _finalize_mcp_tool_call(
+                payload=payload,
+                call_store=call_store,
+                tenant_id=tenant.tenant_id,
+                session_id=session_id,
+                message=message,
+                tool_name=tool_name,
+                arguments=arguments,
+                key=idempotency_key,
+                replayed=True,
+                write_idempotency=False,
+                started=call_started,
+            )
+            if progress_token is None:
+                return JSONResponse(payload, headers=headers)
+
+            async def replay_stream():
+                yield _sse_json(payload)
+
+            return StreamingResponse(
+                replay_stream(),
+                headers=headers,
+                media_type="text/event-stream",
+            )
+    except StonebotProtocolError as exc:
+        payload = {
+            "jsonrpc": "2.0",
+            "id": message.get("id"),
+            "result": tool_result(exc.to_dict(), is_error=True),
+        }
+        payload = _finalize_mcp_tool_call(
+            payload=payload,
+            call_store=call_store,
+            tenant_id=tenant.tenant_id,
+            session_id=session_id,
+            message=message,
+            tool_name=tool_name,
+            arguments=arguments,
+            key=idempotency_key,
+            replayed=False,
+            write_idempotency=False,
+            started=call_started,
+        )
+        return JSONResponse(payload, headers=headers)
+
+    try:
+        call = _REMOTE_MCP_EXECUTOR.start(
+            tenant_root=_remote_tenant_root(tenant.tenant_id),
+            tenant_id=tenant.tenant_id,
+            session_id=session_id,
+            profile=profile,
+            message=message,
+        )
+    except Exception as exc:  # noqa: BLE001 - executor boundary
+        payload = _mcp_tool_error(
+            message,
+            "TOOL_PROCESS_START_FAILED",
+            f"{type(exc).__name__}: {exc}",
+        )
+        payload = _finalize_mcp_tool_call(
+            payload=payload,
+            call_store=call_store,
+            tenant_id=tenant.tenant_id,
+            session_id=session_id,
+            message=message,
+            tool_name=tool_name,
+            arguments=arguments,
+            key=idempotency_key,
+            replayed=False,
+            write_idempotency=write_idempotency,
+            started=call_started,
+        )
+        return JSONResponse(payload, headers=headers)
+
+    def completed_payload() -> dict[str, Any]:
+        response = _REMOTE_MCP_EXECUTOR.wait(call)
+        if response is None:
+            reason = call.cancel_reason
+            response = _mcp_tool_error(
+                message,
+                "CALL_CANCELLED" if reason else "TOOL_PROCESS_FAILED",
+                (
+                    f"MCP tool call cancelled: {reason}"
+                    if reason
+                    else "MCP tool process failed or timed out"
+                ),
+            )
+        return _finalize_mcp_tool_call(
+            payload=response,
+            call_store=call_store,
+            tenant_id=tenant.tenant_id,
+            session_id=session_id,
+            message=message,
+            tool_name=tool_name,
+            arguments=arguments,
+            key=idempotency_key,
+            replayed=False,
+            write_idempotency=write_idempotency,
+            started=call_started,
+        )
+
+    if progress_token is not None:
+        async def progress_stream():
+            try:
+                yield _sse_progress(
+                    progress_token,
+                    0,
+                    "MCP tool call started",
+                )
+                while call.process.poll() is None:
+                    await asyncio.sleep(1.0)
+                    yield _sse_progress(
+                        progress_token,
+                        time.monotonic() - call.started_at,
+                        "MCP tool call running",
+                    )
+                payload = await asyncio.to_thread(completed_payload)
+                yield _sse_json(payload)
+            finally:
+                if call.process.poll() is None:
+                    _REMOTE_MCP_EXECUTOR.cancel(
+                        tenant_id=tenant.tenant_id,
+                        session_id=session_id,
+                        request_id=message.get("id"),
+                        reason="client disconnected",
+                    )
+
+        return StreamingResponse(
+            progress_stream(),
+            headers=headers,
+            media_type="text/event-stream",
+        )
+
+    payload = await asyncio.to_thread(completed_payload)
     if payload is None:
         return Response(status_code=202, headers=headers)
     return JSONResponse(payload, headers=headers)

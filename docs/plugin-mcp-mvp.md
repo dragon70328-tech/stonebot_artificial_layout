@@ -220,6 +220,26 @@ Remote sessions are tenant-bound:
 - output paths must remain inside the tenant-controlled `mcp_outputs` root;
 - server-side folder pickers are disabled.
 
+Each remote `tools/call` runs in an isolated Python subprocess. The call is
+registered by tenant, MCP session and JSON-RPC request ID. A
+`notifications/cancelled` message terminates the running process and the
+original call returns `CALL_CANCELLED`.
+
+When the call contains a progress token:
+
+```json
+{
+  "_meta": {
+    "progressToken": "client-progress-1"
+  }
+}
+```
+
+the response uses `text/event-stream`. The server emits
+`notifications/progress` with elapsed running time and then the final JSON-RPC
+response. Current progress values are an honest liveness indicator, not a
+percentage of internal nesting phases.
+
 Deliverables are listed and downloaded only through `/mcp/artifacts`, which is
 scoped to the authenticated tenant.
 
