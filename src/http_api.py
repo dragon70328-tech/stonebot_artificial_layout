@@ -58,6 +58,7 @@ from src.mcp_remote import TenantBoundPluginService
 from src.mcp_server import MCPServer
 from src.mcp_audit import MCPToolCallStore, audit_record
 from src.mcp_executor import RemoteToolExecutor
+from src.mcp_sessions import RemoteMCPSessionStore
 from src.recognition_contracts import FeedbackScope
 from src.nesting_contracts import (
     OversizeMode,
@@ -1197,18 +1198,6 @@ manager = JobManager(
 conversation_store = ConversationStore(manager.root / "conversations")
 
 
-@dataclass
-class RemoteMCPSession:
-    server: MCPServer
-    tenant_id: str
-    tool_profile: str
-    last_seen: float
-
-
-_REMOTE_MCP_SESSIONS: dict[str, RemoteMCPSession] = {}
-_REMOTE_MCP_LOCK = threading.Lock()
-_REMOTE_MCP_SESSION_TTL_S = 24 * 60 * 60
-_REMOTE_MCP_MAX_SESSIONS = 256
 _TOOL_DEFINITIONS_BY_NAME = {
     str(tool["name"]): tool for tool in TOOL_DEFINITIONS
 }
@@ -1269,22 +1258,8 @@ def _new_remote_mcp_session(
     return MCPServer(scoped_service, tool_profile=tool_profile)
 
 
-def _prune_remote_mcp_sessions(now: float) -> None:
-    expired = [
-        session_id
-        for session_id, session in _REMOTE_MCP_SESSIONS.items()
-        if now - session.last_seen > _REMOTE_MCP_SESSION_TTL_S
-    ]
-    for session_id in expired:
-        _REMOTE_MCP_SESSIONS.pop(session_id, None)
-    overflow = len(_REMOTE_MCP_SESSIONS) - _REMOTE_MCP_MAX_SESSIONS + 1
-    if overflow > 0:
-        oldest = sorted(
-            _REMOTE_MCP_SESSIONS.items(),
-            key=lambda item: item[1].last_seen,
-        )[:overflow]
-        for session_id, _session in oldest:
-            _REMOTE_MCP_SESSIONS.pop(session_id, None)
+def _remote_mcp_session_store() -> RemoteMCPSessionStore:
+    return RemoteMCPSessionStore(manager.root / "mcp_sessions")
 
 
 def _mcp_tool_error(
@@ -1417,41 +1392,38 @@ async def remote_mcp_endpoint(
 
     method = str(message.get("method") or "")
     session_id = (mcp_session_id or "").strip()
-    now = time.monotonic()
-    with _REMOTE_MCP_LOCK:
-        _prune_remote_mcp_sessions(now)
-        session = _REMOTE_MCP_SESSIONS.get(session_id) if session_id else None
-        if session is not None:
-            if session.tenant_id != tenant.tenant_id:
-                raise HTTPException(status_code=403, detail="MCP session tenant mismatch")
-            if session.tool_profile != profile:
-                raise HTTPException(status_code=409, detail="MCP session tool profile mismatch")
-            if (
-                protocol_version
-                and protocol_version != MCP_PROTOCOL_VERSION
-            ):
-                raise HTTPException(
-                    status_code=400,
-                    detail="unsupported MCP protocol version",
-                )
-            session.last_seen = now
-            server = session.server
-        elif session_id:
+    session_store = _remote_mcp_session_store()
+    if session_id:
+        session = session_store.load(session_id)
+        if session is None:
             raise HTTPException(status_code=404, detail="MCP session not found")
-        else:
-            if method != "initialize":
-                raise HTTPException(
-                    status_code=400,
-                    detail="initialize with Mcp-Session-Id is required",
-                )
-            session_id = uuid.uuid4().hex
-            server = _new_remote_mcp_session(tenant.tenant_id, profile)
-            _REMOTE_MCP_SESSIONS[session_id] = RemoteMCPSession(
-                server=server,
-                tenant_id=tenant.tenant_id,
-                tool_profile=profile,
-                last_seen=now,
+        if session.tenant_id != tenant.tenant_id:
+            raise HTTPException(status_code=403, detail="MCP session tenant mismatch")
+        if session.tool_profile != profile:
+            raise HTTPException(status_code=409, detail="MCP session tool profile mismatch")
+        if (
+            protocol_version
+            and protocol_version != MCP_PROTOCOL_VERSION
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="unsupported MCP protocol version",
             )
+        session_store.touch(session)
+        server = _new_remote_mcp_session(tenant.tenant_id, profile)
+    else:
+        if method != "initialize":
+            raise HTTPException(
+                status_code=400,
+                detail="initialize with Mcp-Session-Id is required",
+            )
+        session_id = uuid.uuid4().hex
+        session_store.create(
+            session_id=session_id,
+            tenant_id=tenant.tenant_id,
+            tool_profile=profile,
+        )
+        server = _new_remote_mcp_session(tenant.tenant_id, profile)
 
     if method == "tools/call":
         params = message.get("params") or {}
@@ -1660,13 +1632,13 @@ def close_remote_mcp_session(
     tenant: TenantAuth = Depends(get_authenticated_tenant),
 ) -> Response:
     session_id = (mcp_session_id or "").strip()
-    with _REMOTE_MCP_LOCK:
-        session = _REMOTE_MCP_SESSIONS.get(session_id)
-        if session is None:
-            raise HTTPException(status_code=404, detail="MCP session not found")
-        if session.tenant_id != tenant.tenant_id:
-            raise HTTPException(status_code=403, detail="MCP session tenant mismatch")
-        _REMOTE_MCP_SESSIONS.pop(session_id, None)
+    session_store = _remote_mcp_session_store()
+    session = session_store.load(session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="MCP session not found")
+    if session.tenant_id != tenant.tenant_id:
+        raise HTTPException(status_code=403, detail="MCP session tenant mismatch")
+    session_store.delete(session_id)
     return Response(status_code=204)
 
 

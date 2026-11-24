@@ -35,14 +35,13 @@ MCP 工具契约直接调用内部实现。
 
 ### MCP v1 剩余门禁
 
-1. MCP session 跨服务重启恢复；
-2. Codex、DSH、Claude Code、Kimi Code 的共享黄金用例；
-3. 同一输入在不同 Host 下的板数、编号、验证结果和交付摘要一致。
+1. Codex、DSH、Claude Code、Kimi Code 的共享黄金用例；
+2. 同一输入在不同 Host 下的板数、编号、验证结果和交付摘要一致。
 
 已完成：stdin/stdout 之外的远程 `/mcp` 会话、多租户认证、租户绑定、
 受控 input/output 路径、operator 角色门禁、租户产物下载、持久化调用审计
 和幂等重放、远程输入文件 URI、租户产物 URI、SSE progress、子进程执行和
-真实进程终止式取消。
+真实进程终止式取消、跨服务重启可恢复的持久化 MCP session。
 
 满足以上门禁后，MCP 才能称为 v1 完成。
 

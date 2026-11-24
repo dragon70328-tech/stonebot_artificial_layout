@@ -211,6 +211,11 @@ The client must call `initialize` with tenant credentials. The response returns
 `Mcp-Session-Id`; later requests must include that header and
 `MCP-Protocol-Version`. Mutating tool calls require the `operator` role.
 
+Session metadata is persisted under `<data-root>/mcp_sessions/`. Any API worker
+sharing the data root can reload the tenant, tool profile and timestamps after a
+service restart. Expired sessions are removed after 24 hours, with a default
+maximum of 256 records.
+
 Remote sessions are tenant-bound:
 
 - `tenant_id` is injected from authentication;

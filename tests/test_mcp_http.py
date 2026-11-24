@@ -11,13 +11,7 @@ from fastapi.testclient import TestClient
 
 from src import http_api
 from src.mcp_executor import RemoteToolExecutor
-
-
-@pytest.fixture(autouse=True)
-def clean_remote_sessions():
-    http_api._REMOTE_MCP_SESSIONS.clear()
-    yield
-    http_api._REMOTE_MCP_SESSIONS.clear()
+from src.mcp_sessions import RemoteMCPSessionStore
 
 
 @pytest.fixture
@@ -262,6 +256,35 @@ def test_remote_mcp_session_delete(remote_client):
     )
 
     assert response.status_code == 204
+
+
+def test_remote_mcp_session_survives_store_reopen(remote_client):
+    session_id = _initialize(remote_client)
+    session_path = (
+        http_api.manager.root / "mcp_sessions" / f"{session_id}.json"
+    )
+
+    assert session_path.is_file()
+    reopened = RemoteMCPSessionStore(http_api.manager.root / "mcp_sessions")
+    session = reopened.load(session_id)
+    assert session is not None
+    assert session.tenant_id == "alpha"
+    assert session.tool_profile == "minimal"
+
+    response = remote_client.post(
+        "/mcp",
+        headers={
+            **_headers(),
+            "Mcp-Session-Id": session_id,
+        },
+        json={
+            "jsonrpc": "2.0",
+            "id": 30,
+            "method": "tools/list",
+            "params": {},
+        },
+    )
+    assert response.status_code == 200
 
 
 def test_remote_mcp_artifacts_are_tenant_isolated(remote_client):
