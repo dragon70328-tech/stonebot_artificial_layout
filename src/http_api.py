@@ -22,7 +22,12 @@ from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import (
+    FileResponse,
+    JSONResponse,
+    Response,
+    StreamingResponse,
+)
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, model_validator
 
@@ -34,6 +39,7 @@ from src.admin_ops import (
 )
 from src.agent_loop import AgentLoopResult
 from src.agent_runtime import AgentRuntime
+from src.agent_contract import TOOL_DEFINITIONS, TOOL_PROFILES
 from src.artifact_store import content_digest
 from src.constraints import PROFILE_MIN_SHEETS, PROFILES
 from src.correction_contracts import CorrectionPlan
@@ -46,6 +52,8 @@ from src.dxf_writer import write_nested_dxf
 from src.input_guard import DXFInputLimits, check_dxf_file
 from src.job_repository import build_job_repository
 from src.llm_client import LLMError
+from src.mcp_remote import TenantBoundPluginService
+from src.mcp_server import MCPServer
 from src.recognition_contracts import FeedbackScope
 from src.nesting_contracts import (
     OversizeMode,
@@ -54,7 +62,11 @@ from src.nesting_contracts import (
 )
 from src.nesting_reviewer import find_reductions, load_nested_dxf
 from src.object_store import build_object_store
-from src.plugin_protocol import PLUGIN_VERSION
+from src.plugin_protocol import (
+    MCP_PROTOCOL_VERSION,
+    PLUGIN_VERSION,
+)
+from src.plugin_service import PluginJobService, StonebotProtocolError
 from src.session_store import (
     SqliteWorkflowSessionStore,
     WorkflowSessionStore,
@@ -1180,6 +1192,23 @@ manager = JobManager(
 conversation_store = ConversationStore(manager.root / "conversations")
 
 
+@dataclass
+class RemoteMCPSession:
+    server: MCPServer
+    tenant_id: str
+    tool_profile: str
+    last_seen: float
+
+
+_REMOTE_MCP_SESSIONS: dict[str, RemoteMCPSession] = {}
+_REMOTE_MCP_LOCK = threading.Lock()
+_REMOTE_MCP_SESSION_TTL_S = 24 * 60 * 60
+_REMOTE_MCP_MAX_SESSIONS = 256
+_TOOL_DEFINITIONS_BY_NAME = {
+    str(tool["name"]): tool for tool in TOOL_DEFINITIONS
+}
+
+
 @asynccontextmanager
 async def lifespan(app):
     yield
@@ -1209,6 +1238,200 @@ def health() -> dict[str, str]:
         "version": PLUGIN_VERSION,
         "data_root": str(manager.root),
     }
+
+
+def _remote_tenant_root(tenant_id: str) -> Path:
+    return (
+        manager.root
+        / "tenants"
+        / _safe_project(tenant_id)
+    ).resolve()
+
+
+def _new_remote_mcp_session(
+    tenant_id: str,
+    tool_profile: str,
+) -> MCPServer:
+    tenant_root = _remote_tenant_root(tenant_id)
+    base_service = PluginJobService(tenant_root / "mcp_jobs")
+    scoped_service = TenantBoundPluginService(
+        base_service,
+        tenant_id=tenant_id,
+        tenant_root=tenant_root,
+        output_root=tenant_root / "mcp_outputs",
+    )
+    return MCPServer(scoped_service, tool_profile=tool_profile)
+
+
+def _prune_remote_mcp_sessions(now: float) -> None:
+    expired = [
+        session_id
+        for session_id, session in _REMOTE_MCP_SESSIONS.items()
+        if now - session.last_seen > _REMOTE_MCP_SESSION_TTL_S
+    ]
+    for session_id in expired:
+        _REMOTE_MCP_SESSIONS.pop(session_id, None)
+    overflow = len(_REMOTE_MCP_SESSIONS) - _REMOTE_MCP_MAX_SESSIONS + 1
+    if overflow > 0:
+        oldest = sorted(
+            _REMOTE_MCP_SESSIONS.items(),
+            key=lambda item: item[1].last_seen,
+        )[:overflow]
+        for session_id, _session in oldest:
+            _REMOTE_MCP_SESSIONS.pop(session_id, None)
+
+
+@app.post("/mcp")
+async def remote_mcp_endpoint(
+    request: Request,
+    mcp_session_id: str = Header(default="", alias="Mcp-Session-Id"),
+    protocol_version: str = Header(default="", alias="MCP-Protocol-Version"),
+    tool_profile: str = Header(default="full", alias="X-StoneBot-Tool-Profile"),
+    tenant: TenantAuth = Depends(get_authenticated_tenant),
+) -> Response:
+    """Streamable-HTTP-compatible JSON-RPC endpoint for authenticated MCP clients."""
+    profile = (tool_profile or "full").strip().casefold()
+    if profile not in TOOL_PROFILES:
+        raise HTTPException(status_code=400, detail="unknown MCP tool profile")
+    try:
+        message = await request.json()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="invalid JSON request") from exc
+    if not isinstance(message, dict):
+        raise HTTPException(
+            status_code=400,
+            detail="MCP batch requests are not supported by this endpoint",
+        )
+
+    method = str(message.get("method") or "")
+    session_id = (mcp_session_id or "").strip()
+    now = time.monotonic()
+    with _REMOTE_MCP_LOCK:
+        _prune_remote_mcp_sessions(now)
+        session = _REMOTE_MCP_SESSIONS.get(session_id) if session_id else None
+        if session is not None:
+            if session.tenant_id != tenant.tenant_id:
+                raise HTTPException(status_code=403, detail="MCP session tenant mismatch")
+            if session.tool_profile != profile:
+                raise HTTPException(status_code=409, detail="MCP session tool profile mismatch")
+            if (
+                protocol_version
+                and protocol_version != MCP_PROTOCOL_VERSION
+            ):
+                raise HTTPException(
+                    status_code=400,
+                    detail="unsupported MCP protocol version",
+                )
+            session.last_seen = now
+            server = session.server
+        elif session_id:
+            raise HTTPException(status_code=404, detail="MCP session not found")
+        else:
+            if method != "initialize":
+                raise HTTPException(
+                    status_code=400,
+                    detail="initialize with Mcp-Session-Id is required",
+                )
+            session_id = uuid.uuid4().hex
+            server = _new_remote_mcp_session(tenant.tenant_id, profile)
+            _REMOTE_MCP_SESSIONS[session_id] = RemoteMCPSession(
+                server=server,
+                tenant_id=tenant.tenant_id,
+                tool_profile=profile,
+                last_seen=now,
+            )
+
+    if method == "tools/call":
+        params = message.get("params") or {}
+        tool_name = str(params.get("name") or "") if isinstance(params, dict) else ""
+        definition = _TOOL_DEFINITIONS_BY_NAME.get(tool_name)
+        read_only = bool(
+            definition
+            and (definition.get("annotations") or {}).get("readOnlyHint")
+        )
+        if not read_only:
+            _require_role(tenant, "operator")
+
+    try:
+        payload = server.handle(message)
+    except StonebotProtocolError as exc:
+        payload = {
+            "jsonrpc": "2.0",
+            "id": message.get("id"),
+            "error": {
+                "code": -32000,
+                "message": exc.message,
+                "data": exc.to_dict(),
+            },
+        }
+    headers = {
+        "Mcp-Session-Id": session_id,
+        "MCP-Protocol-Version": MCP_PROTOCOL_VERSION,
+    }
+    if payload is None:
+        return Response(status_code=202, headers=headers)
+    return JSONResponse(payload, headers=headers)
+
+
+@app.delete("/mcp", status_code=204)
+def close_remote_mcp_session(
+    mcp_session_id: str = Header(default="", alias="Mcp-Session-Id"),
+    tenant: TenantAuth = Depends(get_authenticated_tenant),
+) -> Response:
+    session_id = (mcp_session_id or "").strip()
+    with _REMOTE_MCP_LOCK:
+        session = _REMOTE_MCP_SESSIONS.get(session_id)
+        if session is None:
+            raise HTTPException(status_code=404, detail="MCP session not found")
+        if session.tenant_id != tenant.tenant_id:
+            raise HTTPException(status_code=403, detail="MCP session tenant mismatch")
+        _REMOTE_MCP_SESSIONS.pop(session_id, None)
+    return Response(status_code=204)
+
+
+def _remote_output_root(tenant_id: str) -> Path:
+    return _remote_tenant_root(tenant_id) / "mcp_outputs"
+
+
+@app.get("/mcp/artifacts")
+def list_remote_mcp_artifacts(
+    tenant: TenantAuth = Depends(get_authenticated_tenant),
+) -> dict[str, Any]:
+    root = _remote_output_root(tenant.tenant_id)
+    root.mkdir(parents=True, exist_ok=True)
+    files = [
+        {
+            "path": path.relative_to(root).as_posix(),
+            "bytes": path.stat().st_size,
+            "modified_at": path.stat().st_mtime,
+        }
+        for path in sorted(root.rglob("*"))
+        if path.is_file() and not path.is_symlink()
+    ][:1000]
+    return {
+        "files": files,
+        "total": len(files),
+        "root_uri": "stonebot://remote-artifacts/",
+    }
+
+
+@app.get("/mcp/artifacts/{artifact_path:path}")
+def download_remote_mcp_artifact(
+    artifact_path: str,
+    tenant: TenantAuth = Depends(get_authenticated_tenant),
+) -> FileResponse:
+    root = _remote_output_root(tenant.tenant_id).resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    path = (root / artifact_path).resolve()
+    if path != root and root not in path.parents:
+        raise HTTPException(status_code=404, detail="artifact not found")
+    if not path.is_file() or path.is_symlink():
+        raise HTTPException(status_code=404, detail="artifact not found")
+    return FileResponse(
+        path,
+        media_type="application/octet-stream",
+        filename=path.name,
+    )
 
 
 @app.middleware("http")

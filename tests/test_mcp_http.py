@@ -1,0 +1,284 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from src import http_api
+
+
+@pytest.fixture(autouse=True)
+def clean_remote_sessions():
+    http_api._REMOTE_MCP_SESSIONS.clear()
+    yield
+    http_api._REMOTE_MCP_SESSIONS.clear()
+
+
+@pytest.fixture
+def remote_client(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(
+        http_api,
+        "manager",
+        http_api.JobManager(tmp_path / "api-jobs"),
+    )
+    monkeypatch.setenv(
+        "STONEBOT_TENANT_API_KEYS",
+        json.dumps(
+            {
+                "alpha": {
+                    "key": "alpha-key",
+                    "roles": ["operator"],
+                },
+                "beta": {
+                    "key": "beta-key",
+                    "roles": ["viewer"],
+                },
+            }
+        ),
+    )
+    with TestClient(http_api.app) as client:
+        yield client
+
+
+def _headers(tenant: str = "alpha", profile: str = "minimal") -> dict[str, str]:
+    key = "alpha-key" if tenant == "alpha" else "beta-key"
+    return {
+        "X-API-Key": key,
+        "X-Tenant-ID": tenant,
+        "X-StoneBot-Tool-Profile": profile,
+    }
+
+
+def _initialize(client: TestClient, tenant: str = "alpha") -> str:
+    response = client.post(
+        "/mcp",
+        headers=_headers(tenant),
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18"},
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["result"]["protocolVersion"] == "2025-06-18"
+    return response.headers["Mcp-Session-Id"]
+
+
+def test_remote_mcp_initializes_tenant_session(remote_client):
+    session_id = _initialize(remote_client)
+    response = remote_client.post(
+        "/mcp",
+        headers={
+            **_headers(),
+            "Mcp-Session-Id": session_id,
+            "MCP-Protocol-Version": "2025-06-18",
+        },
+        json={
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/list",
+            "params": {},
+        },
+    )
+
+    assert response.status_code == 200
+    tools = response.json()["result"]["tools"]
+    assert len(tools) == 12
+    assert any(
+        tool["name"] == "stonebot_advance_until_gate"
+        for tool in tools
+    )
+
+
+def test_remote_mcp_requires_initialize_and_authentication(remote_client):
+    response = remote_client.post(
+        "/mcp",
+        headers=_headers(),
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/list",
+            "params": {},
+        },
+    )
+    assert response.status_code == 400
+
+    unauthorized = remote_client.post(
+        "/mcp",
+        headers={
+            "X-API-Key": "wrong",
+            "X-Tenant-ID": "alpha",
+        },
+        json={
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "initialize",
+            "params": {},
+        },
+    )
+    assert unauthorized.status_code == 401
+
+
+def test_remote_mcp_session_cannot_cross_tenant(remote_client):
+    session_id = _initialize(remote_client, "alpha")
+
+    response = remote_client.post(
+        "/mcp",
+        headers={
+            **_headers("beta"),
+            "Mcp-Session-Id": session_id,
+        },
+        json={
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/list",
+            "params": {},
+        },
+    )
+
+    assert response.status_code == 403
+
+
+def test_remote_mcp_mutating_tool_requires_operator(remote_client):
+    session_id = _initialize(remote_client, "beta")
+
+    response = remote_client.post(
+        "/mcp",
+        headers={
+            **_headers("beta"),
+            "Mcp-Session-Id": session_id,
+        },
+        json={
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "stonebot_configure_nesting",
+                "arguments": {
+                    "job_id": "job-1",
+                    "width_mm": 3200,
+                    "height_mm": 1600,
+                },
+            },
+        },
+    )
+
+    assert response.status_code == 403
+    assert "operator" in response.json()["detail"]
+
+
+def test_remote_mcp_rejects_tenant_and_path_escape(remote_client, tmp_path):
+    session_id = _initialize(remote_client)
+    headers = {
+        **_headers(),
+        "Mcp-Session-Id": session_id,
+    }
+
+    tenant_escape = remote_client.post(
+        "/mcp",
+        headers=headers,
+        json={
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "stonebot_analyze_drawing",
+                "arguments": {
+                    "dxf_path": "input.dxf",
+                    "tenant_id": "beta",
+                },
+            },
+        },
+    )
+    assert tenant_escape.json()["result"]["isError"] is True
+    assert (
+        tenant_escape.json()["result"]["structuredContent"]["error"]["code"]
+        == "TENANT_MISMATCH"
+    )
+
+    path_escape = remote_client.post(
+        "/mcp",
+        headers=headers,
+        json={
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {
+                "name": "stonebot_analyze_drawing",
+                "arguments": {
+                    "dxf_path": str(tmp_path / "outside.dxf"),
+                },
+            },
+        },
+    )
+    assert path_escape.json()["result"]["isError"] is True
+    assert (
+        path_escape.json()["result"]["structuredContent"]["error"]["code"]
+        == "PATH_OUTSIDE_TENANT"
+    )
+
+
+def test_remote_mcp_disables_server_directory_picker(remote_client):
+    session_id = _initialize(remote_client)
+    response = remote_client.post(
+        "/mcp",
+        headers={
+            **_headers(),
+            "Mcp-Session-Id": session_id,
+        },
+        json={
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {
+                "name": "stonebot_choose_output_directory",
+                "arguments": {},
+            },
+        },
+    )
+
+    assert response.json()["result"]["isError"] is True
+    assert (
+        response.json()["result"]["structuredContent"]["error"]["code"]
+        == "REMOTE_PICKER_UNAVAILABLE"
+    )
+
+
+def test_remote_mcp_session_delete(remote_client):
+    session_id = _initialize(remote_client)
+    response = remote_client.delete(
+        "/mcp",
+        headers={
+            **_headers(),
+            "Mcp-Session-Id": session_id,
+        },
+    )
+
+    assert response.status_code == 204
+
+
+def test_remote_mcp_artifacts_are_tenant_isolated(remote_client):
+    root = http_api._remote_output_root("alpha")
+    root.mkdir(parents=True, exist_ok=True)
+    artifact = root / "delivery" / "nested.dxf"
+    artifact.parent.mkdir(parents=True)
+    artifact.write_bytes(b"DXF delivery")
+
+    listed = remote_client.get("/mcp/artifacts", headers=_headers())
+    downloaded = remote_client.get(
+        "/mcp/artifacts/delivery/nested.dxf",
+        headers=_headers(),
+    )
+    other_tenant = remote_client.get(
+        "/mcp/artifacts/delivery/nested.dxf",
+        headers=_headers("beta"),
+    )
+
+    assert listed.status_code == 200
+    assert listed.json()["files"][0]["path"] == "delivery/nested.dxf"
+    assert downloaded.status_code == 200
+    assert downloaded.content == b"DXF delivery"
+    assert other_tenant.status_code == 404

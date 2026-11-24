@@ -132,7 +132,11 @@ class MCPServer:
         requested = str(params.get("protocolVersion") or "").strip()
         self.initialized = True
         return {
-            "protocolVersion": requested or MCP_PROTOCOL_VERSION,
+            "protocolVersion": (
+                requested
+                if requested == MCP_PROTOCOL_VERSION
+                else MCP_PROTOCOL_VERSION
+            ),
             "capabilities": {
                 "tools": {"listChanged": False},
                 "resources": {

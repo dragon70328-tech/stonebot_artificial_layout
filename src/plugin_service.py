@@ -2191,3 +2191,8 @@ class PluginJobService:
                 allowed_actions=["stonebot_list_jobs"],
             )
         return job_id
+
+    def job_tenant(self, job_id: str) -> str:
+        """Return the tenant recorded for a job without exposing internals."""
+        manifest = self._load_manifest(str(job_id or "").strip())
+        return str(manifest.get("tenant_id") or "default")

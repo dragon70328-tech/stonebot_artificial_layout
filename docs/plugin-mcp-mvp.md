@@ -195,6 +195,33 @@ Development uses a separate workspace copy so the stable working repository
 remains on `master`. Plugin jobs use `STONEBOT_MCP_DATA_ROOT`; the default is
 `output/mcp_jobs`, not the normal live output location.
 
+## Remote MCP transport
+
+The SaaS API exposes an authenticated Streamable-HTTP-compatible endpoint at:
+
+```text
+POST   /mcp
+DELETE /mcp
+GET    /mcp/artifacts
+GET    /mcp/artifacts/{path}
+```
+
+The client must call `initialize` with tenant credentials. The response returns
+`Mcp-Session-Id`; later requests must include that header and
+`MCP-Protocol-Version`. Mutating tool calls require the `operator` role.
+
+Remote sessions are tenant-bound:
+
+- `tenant_id` is injected from authentication;
+- a supplied different tenant is rejected;
+- every job operation verifies the job tenant;
+- input paths must remain inside the tenant root;
+- output paths must remain inside the tenant-controlled `mcp_outputs` root;
+- server-side folder pickers are disabled.
+
+Deliverables are listed and downloaded only through `/mcp/artifacts`, which is
+scoped to the authenticated tenant.
+
 ## Current limitations
 
 - MCP jobs use a versioned JSON/WKT context snapshot. Drawing parts, holes,
