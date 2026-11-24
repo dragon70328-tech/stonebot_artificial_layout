@@ -202,6 +202,7 @@ The SaaS API exposes an authenticated Streamable-HTTP-compatible endpoint at:
 ```text
 POST   /mcp
 DELETE /mcp
+POST   /mcp/inputs/{filename}
 GET    /mcp/artifacts
 GET    /mcp/artifacts/{path}
 ```
@@ -221,6 +222,20 @@ Remote sessions are tenant-bound:
 
 Deliverables are listed and downloaded only through `/mcp/artifacts`, which is
 scoped to the authenticated tenant.
+
+Remote DXF inputs should be uploaded with `/mcp/inputs/{filename}`. The response
+returns a tenant-local URI instead of a server path:
+
+```text
+stonebot://remote-input/<content-prefix>/<safe-name>
+```
+
+Tools accept this URI anywhere they accept an input path. Output paths inside
+the tenant's `mcp_outputs` are returned in the same way:
+
+```text
+stonebot://remote-artifacts/<relative-path>
+```
 
 ### Remote call audit and idempotency
 

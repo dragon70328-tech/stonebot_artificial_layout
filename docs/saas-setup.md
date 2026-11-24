@@ -75,6 +75,7 @@ python -X utf8 -m uvicorn src.http_api:app --host 127.0.0.1 --port 8002
 - `http://127.0.0.1:8002/docs` OpenAPI 文档
 - `http://127.0.0.1:8002/health` 健康检查（返回数据根目录）
 - `POST http://127.0.0.1:8002/mcp` 多租户 MCP JSON-RPC 会话
+- `POST http://127.0.0.1:8002/mcp/inputs/{filename}` 当前租户 DXF 上传
 - `GET http://127.0.0.1:8002/mcp/artifacts` 当前租户产物列表
 
 ### 2.3 带 LLM 对话（可选）

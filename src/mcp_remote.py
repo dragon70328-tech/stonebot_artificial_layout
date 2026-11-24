@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import quote, unquote
 
 from src.plugin_service import PluginJobService, StonebotProtocolError
 
@@ -27,6 +28,8 @@ _TENANT_SCOPED_METHODS = {
     "reject_profile_patch",
     "rollback_profile_override",
 }
+REMOTE_INPUT_URI = "stonebot://remote-input/"
+REMOTE_ARTIFACT_URI = "stonebot://remote-artifacts/"
 
 
 class TenantBoundPluginService:
@@ -117,9 +120,25 @@ class TenantBoundPluginService:
             value = args.get(key)
             if value:
                 args[key] = str(self._inside_output_root(value, key))
-        return target(args)
+        return self._to_remote_uris(target(args))
+
+    def remote_input_uri(self, path: str | Path) -> str:
+        resolved = self._inside_input_root(path)
+        relative = resolved.relative_to(self.tenant_root / "mcp_inputs")
+        return REMOTE_INPUT_URI + quote(relative.as_posix(), safe="/")
+
+    def remote_artifact_uri(self, path: str | Path) -> str:
+        resolved = self._inside_output_root(path, "path")
+        relative = resolved.relative_to(self.output_root)
+        return REMOTE_ARTIFACT_URI + quote(relative.as_posix(), safe="/")
 
     def _inside_tenant_root(self, value: Any, key: str) -> Path:
+        raw = str(value)
+        if raw.startswith(REMOTE_INPUT_URI):
+            relative = unquote(raw[len(REMOTE_INPUT_URI):]).lstrip("/")
+            return self._inside_input_root(
+                self.tenant_root / "mcp_inputs" / relative
+            )
         path = Path(str(value)).expanduser()
         if not path.is_absolute():
             path = self.tenant_root / path
@@ -132,6 +151,11 @@ class TenantBoundPluginService:
         return path
 
     def _inside_output_root(self, value: Any, key: str) -> Path:
+        raw = str(value)
+        if raw.startswith(REMOTE_ARTIFACT_URI):
+            relative = unquote(raw[len(REMOTE_ARTIFACT_URI):]).lstrip("/")
+            raw = str(self.output_root / relative)
+        value = raw
         path = Path(str(value)).expanduser()
         if not path.is_absolute():
             path = self.output_root / path
@@ -142,3 +166,41 @@ class TenantBoundPluginService:
                 f"{key} 必须位于当前租户受控输出目录内。",
             )
         return path
+
+    def _inside_input_root(self, value: str | Path) -> Path:
+        root = (self.tenant_root / "mcp_inputs").resolve()
+        path = Path(value).expanduser()
+        if not path.is_absolute():
+            path = root / path
+        path = path.resolve()
+        if path != root and root not in path.parents:
+            raise StonebotProtocolError(
+                "PATH_OUTSIDE_REMOTE_INPUTS",
+                "输入文件必须位于当前租户的 MCP 上传区。",
+            )
+        return path
+
+    def _to_remote_uris(self, value: Any) -> Any:
+        if isinstance(value, dict):
+            return {
+                key: self._to_remote_uris(item)
+                for key, item in value.items()
+            }
+        if isinstance(value, list):
+            return [self._to_remote_uris(item) for item in value]
+        if not isinstance(value, str) or not Path(value).is_absolute():
+            return value
+        path = Path(value).expanduser()
+        try:
+            input_root = (self.tenant_root / "mcp_inputs").resolve()
+            resolved = path.resolve()
+            if resolved == input_root or input_root in resolved.parents:
+                return self.remote_input_uri(resolved)
+            if (
+                resolved == self.output_root
+                or self.output_root in resolved.parents
+            ):
+                return self.remote_artifact_uri(resolved)
+        except (OSError, ValueError, StonebotProtocolError):
+            return value
+        return value

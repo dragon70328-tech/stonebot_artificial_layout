@@ -20,6 +20,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import quote
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import (
@@ -1461,6 +1462,48 @@ def close_remote_mcp_session(
 
 def _remote_output_root(tenant_id: str) -> Path:
     return _remote_tenant_root(tenant_id) / "mcp_outputs"
+
+
+@app.post("/mcp/inputs/{filename}", status_code=201)
+async def upload_remote_mcp_input(
+    filename: str,
+    request: Request,
+    tenant: TenantAuth = Depends(get_authenticated_tenant),
+) -> JSONResponse:
+    _require_role(tenant, "operator")
+    safe_name = _safe_upload_name(filename)
+    data = await request.body()
+    limits = DXFInputLimits()
+    if len(data) > limits.max_bytes:
+        raise HTTPException(
+            status_code=413,
+            detail=f"file size exceeds {limits.max_bytes} bytes",
+        )
+    digest = content_digest(data)
+    root = _remote_tenant_root(tenant.tenant_id) / "mcp_inputs"
+    path = root / digest[:16] / safe_name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(
+        f".{path.stem}.{uuid.uuid4().hex}.tmp.dxf"
+    )
+    temporary.write_bytes(data)
+    violations = check_dxf_file(temporary, limits)
+    if violations:
+        temporary.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail="; ".join(violations))
+    os.replace(temporary, path)
+    relative = path.relative_to(root).as_posix()
+    return JSONResponse(
+        status_code=201,
+        content={
+            "file_uri": (
+                "stonebot://remote-input/"
+                + quote(relative, safe="/")
+            ),
+            "digest": digest,
+            "bytes": len(data),
+        },
+    )
 
 
 @app.get("/mcp/artifacts")

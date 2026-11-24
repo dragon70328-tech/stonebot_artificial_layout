@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import ezdxf
 import pytest
 from fastapi.testclient import TestClient
 
@@ -336,3 +337,24 @@ def test_remote_mcp_idempotency_replays_and_audits(remote_client):
     assert len(records) == 2
     assert records[0]["replayed"] is False
     assert records[1]["replayed"] is True
+
+
+def test_remote_mcp_input_upload_returns_tenant_uri(remote_client, tmp_path):
+    source = tmp_path / "input.dxf"
+    doc = ezdxf.new("R2010")
+    doc.modelspace().add_lwpolyline(
+        [(0, 0), (100, 0), (100, 50), (0, 50)],
+        close=True,
+    )
+    doc.saveas(source)
+
+    response = remote_client.post(
+        "/mcp/inputs/input.dxf",
+        headers=_headers(),
+        content=source.read_bytes(),
+    )
+
+    assert response.status_code == 201
+    payload = response.json()
+    assert payload["file_uri"].startswith("stonebot://remote-input/")
+    assert "dxf_path" not in payload

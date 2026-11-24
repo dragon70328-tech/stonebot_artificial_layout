@@ -88,8 +88,10 @@ def test_remote_scope_maps_output_to_tenant_controlled_root(tmp_path):
         {"job_id": "job-acme", "output_directory": "reports"}
     )
 
-    expected = (scope.output_root / "reports").resolve()
-    assert result["received"]["output_directory"] == str(expected)
+    assert (
+        result["received"]["output_directory"]
+        == "stonebot://remote-artifacts/reports"
+    )
 
 
 def test_remote_scope_rejects_output_outside_controlled_root(tmp_path):
@@ -117,3 +119,27 @@ def test_remote_scope_injects_tenant_for_list_jobs(tmp_path):
     result = scope.list_jobs({})
 
     assert result["received"]["tenant_id"] == "acme"
+
+
+def test_remote_input_and_artifact_uris_round_trip(tmp_path):
+    scope = _scope(tmp_path)
+    source = scope.tenant_root / "mcp_inputs" / "digest" / "source.dxf"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"DXF")
+    file_uri = scope.remote_input_uri(source)
+
+    analyzed = scope.analyze_drawing({"dxf_path": file_uri})
+    report_dir = scope.output_root / "reports"
+    report_dir.mkdir(parents=True)
+    exported = scope.export_word_report(
+        {
+            "job_id": "job-acme",
+            "output_directory": scope.remote_artifact_uri(report_dir),
+        }
+    )
+
+    assert analyzed["received"]["dxf_path"] == file_uri
+    assert (
+        exported["received"]["output_directory"]
+        == "stonebot://remote-artifacts/reports"
+    )
