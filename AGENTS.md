@@ -88,6 +88,8 @@ stonebot_artificial_layout/
     # ── SaaS 基础设施 infrastructure ──
     http_api.py         # FastAPI：/conversations /jobs /admin 路由 + 门户挂载
     job_context.py      # 单任务内存状态（含契约与产物引用）
+    unified_job_store.py # REST/MCP 统一任务元数据注册表
+    unified_jobs.py     # REST/MCP 统一任务控制面
     job_repository.py / session_store.py / tenant_store.py / state_db.py
     task_queue.py / task_events.py / object_store.py / artifact_store.py
     conversation_planner.py / conversation_store.py

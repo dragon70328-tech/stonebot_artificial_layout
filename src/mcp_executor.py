@@ -51,6 +51,7 @@ class RemoteToolExecutor:
         session_id: str,
         profile: str,
         message: dict[str, Any],
+        unified_job_store_path: str | Path | None = None,
     ) -> RunningToolCall:
         tenant_root = Path(tenant_root).resolve()
         run_dir = tenant_root / "mcp_runs" / uuid.uuid4().hex
@@ -64,6 +65,11 @@ class RemoteToolExecutor:
                     "tenant_id": tenant_id,
                     "profile": profile,
                     "message": message,
+                    "unified_job_store_path": (
+                        str(unified_job_store_path)
+                        if unified_job_store_path is not None
+                        else None
+                    ),
                 },
                 ensure_ascii=False,
                 indent=2,

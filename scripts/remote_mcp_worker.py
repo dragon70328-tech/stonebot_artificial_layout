@@ -15,6 +15,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from src.mcp_remote import TenantBoundPluginService  # noqa: E402
 from src.mcp_server import MCPServer  # noqa: E402
 from src.plugin_service import PluginJobService  # noqa: E402
+from src.unified_job_store import UnifiedJobStore  # noqa: E402
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -29,7 +30,15 @@ def main(argv: list[str] | None = None) -> int:
         tenant_id = str(payload["tenant_id"])
         profile = str(payload["profile"])
         message = payload["message"]
-        base_service = PluginJobService(tenant_root / "mcp_jobs")
+        store_path = payload.get("unified_job_store_path")
+        base_service = PluginJobService(
+            tenant_root / "mcp_jobs",
+            unified_job_store=(
+                UnifiedJobStore(store_path)
+                if store_path
+                else None
+            ),
+        )
         service = TenantBoundPluginService(
             base_service,
             tenant_id=tenant_id,

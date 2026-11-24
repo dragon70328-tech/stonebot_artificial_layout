@@ -239,8 +239,17 @@ REST and MCP jobs share one control plane:
 - REST-only task rows/events return an explicit empty or conflict response for
   MCP jobs.
 
-The physical job directories are still separate during migration. The control
-plane does not pretend an MCP job is an AgentRuntime job.
+Their control-plane metadata is persisted in one SQLite registry:
+
+```text
+<data-root>/unified_jobs.sqlite3
+```
+
+REST and MCP creates/updates upsert the same `unified_jobs` table. Legacy job
+directories are indexed automatically and remain readable through
+`state_path`. Runtime payloads remain in their existing directories during this
+compatibility phase, so the registry does not pretend that MCP jobs are
+AgentRuntime jobs.
 
 Remote sessions are tenant-bound:
 

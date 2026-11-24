@@ -88,6 +88,7 @@ from src.task_events import TaskEventBroker, format_sse
 from src.tenant_store import TenantError, build_tenant_store
 from src.units import UnitSystem
 from src.unified_jobs import UnifiedJobCatalog
+from src.unified_job_store import UnifiedJobStore
 from src.workflow_session import WorkflowStage
 
 
@@ -460,6 +461,7 @@ class JobManager:
         if os.environ.get("STONEBOT_STATE_DB", "").strip().lower() == "unified":
             state_db = StateDatabase(self.root / "state.sqlite3")
             conn = state_db.conn
+            self.unified_job_store = UnifiedJobStore(conn=conn)
             self._state_db = state_db
             self.tenant_store = build_tenant_store(
                 self.root / "tenants",
@@ -473,6 +475,9 @@ class JobManager:
             self.task_queue = build_task_queue(self.root / "queue", conn=conn)
         else:
             self._state_db = None
+            self.unified_job_store = UnifiedJobStore(
+                self.root / "unified_jobs.sqlite3"
+            )
             self.tenant_store = build_tenant_store(self.root / "tenants")
             self.job_repository = build_job_repository(self.root)
             self.session_store = build_session_store(self.root / "sessions")
@@ -568,6 +573,24 @@ class JobManager:
             runtime.session_id,
             request.model_dump(),
             time.time(),
+        )
+        stage = runtime.session.current_stage
+        self.unified_job_store.upsert(
+            job_id=runtime.session_id,
+            tenant_id=request.tenant_id,
+            project_id=self._project_id(request),
+            source="rest",
+            stage=stage,
+            completed=stage == WorkflowStage.COMPLETED.value,
+            blocked=stage == WorkflowStage.BLOCKED.value,
+            confirmation_required=stage in {
+                WorkflowStage.AUDITED.value,
+                WorkflowStage.NESTED_REPORTED.value,
+                WorkflowStage.POSTPROCESS_CONFIRMED.value,
+            },
+            updated_at=None,
+            state_path=self._output_dir(request),
+            manifest=request.model_dump(mode="json"),
         )
 
     def _load_runtime(self, job_id: str) -> AgentRuntime:
@@ -1212,7 +1235,31 @@ def _unified_jobs() -> UnifiedJobCatalog | None:
     repository = getattr(manager, "job_repository", None)
     if root is None or repository is None:
         return None
-    return UnifiedJobCatalog(root, manager)
+    return UnifiedJobCatalog(
+        root,
+        manager,
+        store=getattr(manager, "unified_job_store", None),
+    )
+
+
+def _unified_job_store() -> UnifiedJobStore:
+    root = getattr(manager, "root", None)
+    if root is None:
+        raise RuntimeError("manager root is unavailable")
+    store = getattr(manager, "unified_job_store", None)
+    if store is not None:
+        return store
+    return UnifiedJobStore(Path(root) / "unified_jobs.sqlite3")
+
+
+def _unified_job_store_path() -> str:
+    store = _unified_job_store()
+    if store.path is not None:
+        return str(store.path)
+    root = getattr(manager, "root", None)
+    if root is None:
+        raise RuntimeError("manager root is unavailable")
+    return str(Path(root) / "state.sqlite3")
 
 
 def _job_source(job_id: str, tenant_id: str) -> str | None:
@@ -1275,7 +1322,10 @@ def _new_remote_mcp_session(
     tool_profile: str,
 ) -> MCPServer:
     tenant_root = _remote_tenant_root(tenant_id)
-    base_service = PluginJobService(tenant_root / "mcp_jobs")
+    base_service = PluginJobService(
+        tenant_root / "mcp_jobs",
+        unified_job_store=_unified_job_store(),
+    )
     scoped_service = TenantBoundPluginService(
         base_service,
         tenant_id=tenant_id,
@@ -1566,6 +1616,7 @@ async def remote_mcp_endpoint(
             session_id=session_id,
             profile=profile,
             message=message,
+            unified_job_store_path=_unified_job_store_path(),
         )
     except Exception as exc:  # noqa: BLE001 - executor boundary
         payload = _mcp_tool_error(

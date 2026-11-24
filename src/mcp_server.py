@@ -29,6 +29,7 @@ from src.plugin_protocol import (
     tool_result,
 )
 from src.plugin_service import PluginJobService, StonebotProtocolError
+from src.unified_job_store import UnifiedJobStore
 
 
 logger = logging.getLogger("stonebot.mcp")
@@ -471,7 +472,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     serve_stdio(
         service=PluginJobService(
-            Path(args.data_root) if args.data_root else None
+            Path(args.data_root) if args.data_root else None,
+            unified_job_store=(
+                UnifiedJobStore(os.environ["STONEBOT_UNIFIED_JOB_DB"])
+                if os.environ.get("STONEBOT_UNIFIED_JOB_DB")
+                else None
+            ),
         ),
         tool_profile=args.tool_profile,
     )

@@ -70,6 +70,7 @@ from src.task_capsule import (
     inspect_task_capsule,
     remap_json_paths,
 )
+from src.unified_job_store import UnifiedJobStore
 from src.units import UnitSystem
 from src.workflow_session import WorkflowSession, WorkflowStage
 
@@ -123,6 +124,7 @@ class PluginJobService:
         *,
         directory_picker: Callable[[str], str | None] | None = None,
         license_guard: LicenseGuard | None = None,
+        unified_job_store: UnifiedJobStore | None = None,
     ) -> None:
         configured = os.environ.get("STONEBOT_MCP_DATA_ROOT")
         self.data_root = Path(
@@ -136,6 +138,7 @@ class PluginJobService:
         self._manifests: dict[str, dict[str, Any]] = {}
         self._directory_picker = directory_picker or choose_directory_dialog
         self.license_guard = license_guard
+        self.unified_job_store = unified_job_store
 
     # ------------------------------------------------------------------
     # Public tool methods
@@ -2006,6 +2009,25 @@ class PluginJobService:
             json.dumps(manifest, ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
+        if self.unified_job_store is not None:
+            stage = str(manifest.get("stage") or WorkflowStage.UPLOADED.value)
+            self.unified_job_store.upsert(
+                job_id=str(manifest["job_id"]),
+                tenant_id=str(manifest.get("tenant_id") or "default"),
+                project_id=manifest.get("project_id"),
+                source="mcp",
+                stage=stage,
+                completed=stage == WorkflowStage.COMPLETED.value,
+                blocked=stage == WorkflowStage.BLOCKED.value,
+                confirmation_required=stage in {
+                    WorkflowStage.AUDITED.value,
+                    WorkflowStage.NESTED_REPORTED.value,
+                    WorkflowStage.POSTPROCESS_CONFIRMED.value,
+                },
+                updated_at=manifest.get("updated_at"),
+                state_path=path.parent,
+                manifest=manifest,
+            )
 
     def _load_manifest(self, job_id: str) -> dict[str, Any]:
         path = self.jobs_root / _safe_id(job_id, "invalid") / "manifest.json"
