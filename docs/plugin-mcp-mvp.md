@@ -59,6 +59,18 @@ The plugin publishes a portable Agent contract at
 All profiles call the same `PluginJobService`, workflow state machine and
 verification code.
 
+The conformance gate:
+
+```powershell
+python -X utf8 scripts\check_mcp_conformance.py `
+  --json mcp_conformance_report.json
+```
+
+runs one synthetic drawing through `full`, `compact` and remote `minimal`
+transports and compares stages, parts, holes, numbered parts, sheet count,
+yield, validation errors and artifact types. It verifies tool-contract
+consistency; it does not replace manual acceptance in each Host UI.
+
 Every tool publishes an `outputSchema`, and the initialized MCP server reports
 the current schema/version/tool-profile contract digest. `next_actions` is
 filtered to tools available in the active profile, so a weak model is never
