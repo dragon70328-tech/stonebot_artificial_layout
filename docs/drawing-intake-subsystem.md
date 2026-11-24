@@ -1,10 +1,8 @@
 # 读图子系统设计（当前第一里程碑）
 
-> **范围调整（2026-08-19）**：当前阶段只接受 **DXF** 一种输入格式。
-> DWG 转换链路（accoreconsole/LibreDWG/ODA）经尝试后放弃，PDF 与手绘草图
-> 目标同时挂起；用户须自行从 CAD 导出 DXF 后上传。文中 DWG/PDF/手绘相关
-> 内容保留作为后续恢复的设计参考，当前不作为开发依据；相关探索代码归档于
-> `_archive/legacy/intake_dwg_pdf/`。
+> **输入边界**：当前阶段只接受 **DXF** 一种输入格式。
+> PDF 识图与 PDF→DXF 生成由独立项目维护，不在 StoneBot 内实现；
+> 用户须先获得 DXF，再进入本项目的读图、审图和排板链路。
 
 ## 目标
 
@@ -20,17 +18,14 @@ SaaS 多租户能力建设。
 | 优先级 | 格式 | 策略 |
 |---|---:|---|
 | 1 | DXF | ezdxf 原生解析，几何可信度最高 |
-| 2 | DWG | （放弃）不再做系统内转换，用户自行导出 DXF |
-| 3 | PDF | （放弃）可用时优先走 `PDFIMPORT` / `-PDFIMPORT` 转 CAD；否则提取矢量路径/文字，扫描页先转图像 |
-| 4 | 手绘草图 | （放弃）视觉理解 + 矢量重建，必须人工确认尺寸与比例 |
 
 原则：AI 视觉只负责语义判断和候选标注，几何坐标必须由解析、矢量化和约束求解回填，
 不能由模型直接生成。
 
 ## 主流程
 
-1. 输入归一化：识别格式，生成标准化中间文件，保留源文件和转换日志。
-2. 读图解析：提取图层、线型、块、标注、实体、单位、坐标、比例和图纸版本。
+1. 输入校验：只接受 DXF，记录源文件哈希和图纸版本。
+2. 读图解析：提取图层、线型、块、标注、实体、单位和坐标。
 3. 语义识别：识别规格件、孔洞、编号、材料、纹理方向、加工特征和数量关系。
 4. 审图：发现封闭性、编号、材料、尺寸、重叠、单位、无效实体等问题。
 5. 问题反馈：输出结构化审图报告、高亮 DXF 和问题视觉证据。
@@ -55,55 +50,13 @@ SaaS 多租户能力建设。
 
 ## 模块设计
 
-- `IngestionService`：格式识别、DWG/PDF 转换、原图存档、版本管理。
+- `IngestionService`：DXF 输入校验、原图存档和版本管理。
 - `GeometryExtractor`：封闭图形、孔洞、圆弧、样条、块、标注、单位和坐标偏移。
 - `SemanticRecognizer`：编号归属、材料前缀、文字-图形关联、加工特征识别。
 - `AuditEngine`：复用并扩展 `drawing_profile.audit_drawing()`。
 - `VisualEvidenceService`：问题定位、裁剪截图、渲染标注。
 - `CorrectionService`：结构化修正、原图变更 diff、复检。
 - `DrawingDataExtractor`：输出排板与加工规划所需的标准数据契约。
-
-## PDFIMPORT 适配策略（已放弃，保留备查）
-
-`PDFIMPORT` / `-PDFIMPORT` 可以用于把 PDF 转成 CAD 实体，但应作为可选转换适配器，
-不作为 SaaS 唯一依赖。
-
-- 最适合从 CAD 导出的矢量 PDF，能保留线、圆、弧、多段线和部分文字。
-- 扫描 PDF 和手绘草图不适合，仍走视觉理解 + 矢量化流程。
-- 比例尺通过用户指定参考长度或已知尺寸来校准，转换结果必须记录
-  `scale_mode`、`reference_length`、`rotation` 和转换器版本。
-- 服务端自动化需要 AutoCAD/兼容软件的授权和可脚本化入口；是否可作为 SaaS 后端
-  使用必须以 Autodesk/第三方授权条款为准。
-- 默认开发链路建议抽象 `PdfToCadAdapter` 接口，支持：
-  - `AutoCadCoreConsoleAdapter`：有授权环境，用 `accoreconsole` 执行脚本。
-  - `PyMuPdfReconstructionAdapter`：无 AutoCAD 环境，用路径提取 + ezdxf 重建。
-  - `VisionVectorizationAdapter`：扫描 PDF 或手绘草图。
-- 无论使用哪种适配器，输出统一为 DXF，再进入现有 `dxf_reader` / `audit_drawing` 链路。
-- 转换器命令通过 `DWG_TO_DXF_COMMAND`、`PDF_TO_DXF_COMMAND` 环境变量配置，
-  样例见 `converter.env.example`，部署说明见 `docs/converter-adapters.md`。
-
-## PDF 比例尺与尺寸标注规则（已放弃，保留备查）
-
-PDF 转 DXF 时不能由系统自行假设比例尺，必须依据 PDF 图上已经存在的信息：
-
-1. 优先识别图框或标题栏中的文字比例，例如 `SCALE 1:50`、`比例 1:100`。
-2. 其次识别图形比例尺条：提取比例尺线段和端点标注值。
-3. 如果只有尺寸标注，则从尺寸标注中恢复比例：
-   - OCR/文字提取识别尺寸值，例如 `1500`、`3200`。
-   - 匹配尺寸值附近的标注线、延长线或两点间 PDF 几何距离。
-   - 使用多条尺寸标注投票，取一致的中位数比例。
-4. 如果既没有比例尺，也没有可用尺寸标注，则标记 `scale_unknown`，
-   暂停流程并要求用户提供已知参考长度，不能直接按 1:1 输出。
-
-PDF 比例信息应记录为 `scale_source`，可选值：
-
-- `text_scale`
-- `scale_bar`
-- `dimension_annotation`
-- `user_defined`
-- `unknown`
-
-对应置信度写入 `scale_confidence`，低置信度必须进入审图问题并提示用户确认。
 
 ## 审图问题模型
 
@@ -133,8 +86,7 @@ PDF 比例信息应记录为 `scale_source`，可选值：
 
 ## 人工修正与复检
 
-- 当前第一版修正重传只接受 DXF；DWG/PDF 若允许上传，也必须先由输入适配器
-  转换为 DXF，再做版本 diff。
+- 当前第一版修正重传只接受 DXF；其他格式须由用户或独立项目先转换为 DXF。
 - 用户在原 CAD 中修改后，建议直接导出 DXF 再上传，以保证实体句柄、坐标和图层
   可用于稳定比较。
 - 用户可以在 CAD 中修改后重新上传，系统按稳定实体 ID 生成 diff。
@@ -146,7 +98,7 @@ PDF 比例信息应记录为 `scale_source`，可选值：
 
 | 能力 | 当前实现 | 差距 |
 |---|---|---|
-| DXF 几何提取 | `src/dxf_reader.py` | 只覆盖部分实体，缺少 DWG/PDF/草图 |
+| DXF 几何提取 | `src/dxf_reader.py` | 已覆盖当前生产需求的 DXF 实体 |
 | 层级与孔洞 | `_build_part_hierarchy()` | 可用，但需增加置信度和证据 |
 | 多图层编号 | `_collect_number_texts()` | 主流程可用，画像级 bbox 归属未接入 |
 | 图纸画像 | `src/drawing_profile.py` | 画像匹配和审图已有，但未完全接入 `main.run()` |
@@ -197,12 +149,10 @@ PDF 比例信息应记录为 `scale_source`，可选值：
 1. 先把原生 DXF 读图做强：接入 `audit_drawing()`，增加 CLI 审图入口。
 2. 增加问题状态、视觉证据和修正复检闭环。
 3. 把画像级 HATCH/LINE 提取和 `point_then_bbox` 归属接入主读图链路。
-4. （放弃）实现 DWG 转 DXF 的输入归一化。
-5. （放弃）实现 PDF 矢量提取和扫描页 OCR/矢量化。
-6. （放弃）最后实现手绘草图辅助导入，默认强制人工确认。
+4. DWG、PDF 和手绘草图输入不属于本项目，由独立项目转换为 DXF。
 
 当前进度：步骤 1、2 已完成（`main.py --audit` + `review_state.json` 复检闭环）。
-步骤 3 为当前主攻方向；步骤 4-6 随 2026-08-19 范围调整放弃。
+步骤 3 为当前主攻方向。
 
 ## 验收标准
 

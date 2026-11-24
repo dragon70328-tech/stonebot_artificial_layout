@@ -24,7 +24,7 @@ Claude Code、Kimi Code、CLI 和 Web 都只是交互入口。
 ## 当前阶段里程碑：读图优先
 
 当前第一里程碑是建设强读图能力，现阶段只接受 **DXF** 一种输入格式
-（DWG/PDF/手绘草图均已放弃，详见 `docs/drawing-intake-subsystem.md` 文首范围调整），并完成
+（PDF 识图与 PDF→DXF 生成由独立项目维护，其他格式同样不属于本项目），并完成
 “解析 -> 语义识别 -> 审图 -> 问题反馈 -> 修正 -> 复检 -> 提取加工数据 -> 深化图纸
 -> 原位 DXF 确认”。详细设计见 `docs/drawing-intake-subsystem.md`。
 

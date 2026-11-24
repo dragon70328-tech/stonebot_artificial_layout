@@ -16,10 +16,8 @@ Codex、DeepSeek Harness、Claude Code、Kimi Code 等对话平台。平台负�
 规划能力。AI 只生成结构化意图、配置、解释和受约束的动作，不直接执行生产代码。
 详见 `docs/product-direction-2026-10-30.md` 和 `docs/saas-architecture-goal.md`。
 
-生产读图主链路仍以 DXF 为唯一确认输入。2026-11-17 起增加**全矢量 CAD PDF 试点
-适配器**：`src/pdf_intake/` 将多页 PDF 的图框、文字轮廓、填充、尺寸和板号
-重建为一个多布局原位 DXF，并叠加可加工的 OUTER、材料、GROUP 和 R450 真弧。
-扫描 PDF/手绘草图仍不支持；PDF 结果必须通过回读和视觉复核后才能进入排板。
+生产读图主链路以 DXF 为唯一确认输入。PDF 识图和 PDF→DXF 生成属于独立项目，
+不在本项目内维护。
 
 ## Project Structure
 ```
@@ -45,7 +43,6 @@ stonebot_artificial_layout/
     visual_evidence.py  # 审图问题视觉证据（SVG 高亮）
     visual_renderer.py  # 整图 SVG 渲染
     local_runtime.py    # 本地数据根、单实例锁、Runtime 目录布局
-    pdf_intake/         # 全矢量多页 PDF -> 单一多布局原位 DXF（试点适配器）
     task_capsule.py     # 可迁移任务胶囊、哈希校验、安全解压
     release_manifest.py # Ed25519 签名发布清单和文件哈希
     update_manager.py   # 发布下载、staging、原子切换和回滚
@@ -108,7 +105,7 @@ stonebot_artificial_layout/
   tests/                # 测试（pytest，CI 排除 slow 标记）
   docs/                 # 设计与改进计划文档，见下表
   _analysis/            # 工作日志（worklog_YYYY-MM-DD.md）与一次性分析脚本
-  _archive/             # 归档遗留脚本与散落输出（含 legacy/intake_dwg_pdf/）
+  _archive/             # 归档遗留脚本与散落输出
 ```
 
 > 注意：不存在 `sample/` 输入样本目录；回归样本以 `drawing_profiles/validated_cases/`
@@ -121,12 +118,12 @@ stonebot_artificial_layout/
 | `docs/product-direction-2026-10-30.md` | 当前产品方向：平台无关 Runtime、薄插件、确定性闭环与画像包 |
 | `docs/execution-plan-2026-10-31.md` | 经营与技术执行总纲：服务化定位、确定性闭环优先级、90 天节奏 |
 | `docs/saas-architecture-goal.md` | 平台长期架构与五个支柱（判断代码改动的标准） |
+| `docs/core-scope.md` | StoneBot Core 的 DXF 输入边界及外部 PDF 项目交付要求 |
 | `docs/saas-setup.md` | 当前搭建/运行/环境变量/租户认证 |
 | `docs/drawing-intake-subsystem.md` | 读图子系统设计（DXF 唯一输入） |
 | `docs/insert-block-recognition.md` | INSERT/嵌套块/MINSERT 展开规则与画像开关 |
 | `docs/local-runtime-foundation.md` | 本地数据根、单实例锁和任务胶囊基础 |
 | `docs/secure-updates.md` | 签名发布清单、安全解压、原子更新和回滚 |
-| `docs/pdf-vector-intake.md` | 全矢量 CAD PDF 的九页单 DXF、文字/填充/尺寸保留与 R450 规则 |
 | `docs/local-licensing-foundation.md` | 本地设备、签名许可、试用/订阅状态和交付门禁 |
 | `docs/license-service.md` | 账号验证码、三次试用、外部订单、激活码和许可签发 |
 | `docs/process-aware-nesting-improvement-plan.md` | 统一工艺排板改进计划（契约、刀缝、版本重排） |
