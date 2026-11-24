@@ -282,3 +282,57 @@ def test_remote_mcp_artifacts_are_tenant_isolated(remote_client):
     assert downloaded.status_code == 200
     assert downloaded.content == b"DXF delivery"
     assert other_tenant.status_code == 404
+
+
+def test_remote_mcp_idempotency_replays_and_audits(remote_client):
+    session_id = _initialize(remote_client)
+    request = {
+        "jsonrpc": "2.0",
+        "id": 8,
+        "method": "tools/call",
+        "params": {
+            "name": "stonebot_get_agent_contract",
+            "arguments": {"profile": "minimal"},
+            "_meta": {
+                "stonebot/idempotencyKey": "list-jobs-once",
+            },
+        },
+    }
+    first = remote_client.post(
+        "/mcp",
+        headers={
+            **_headers(),
+            "Mcp-Session-Id": session_id,
+        },
+        json=request,
+    )
+    second = remote_client.post(
+        "/mcp",
+        headers={
+            **_headers(),
+            "Mcp-Session-Id": session_id,
+        },
+        json=request,
+    )
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert first.json()["result"]["isError"] is False, first.text
+    assert (
+        first.json()["result"]["structuredContent"]
+        == second.json()["result"]["structuredContent"]
+    )
+    assert second.json()["result"]["_meta"]["stonebot/replayed"] is True
+
+    audit_path = (
+        http_api._remote_tenant_root("alpha")
+        / "mcp_audit"
+        / "tool_calls.jsonl"
+    )
+    records = [
+        json.loads(line)
+        for line in audit_path.read_text(encoding="utf-8").splitlines()
+    ]
+    assert len(records) == 2
+    assert records[0]["replayed"] is False
+    assert records[1]["replayed"] is True

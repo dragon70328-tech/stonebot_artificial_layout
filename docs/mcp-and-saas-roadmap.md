@@ -36,13 +36,13 @@ MCP 工具契约直接调用内部实现。
 ### MCP v1 剩余门禁
 
 1. 长任务 progress notification、取消和恢复；
-2. 工具调用持久化审计和幂等键；
-3. 远程 MCP 输入文件从客户端上传到租户区的统一 token；
-4. Codex、DSH、Claude Code、Kimi Code 的共享黄金用例；
-5. 同一输入在不同 Host 下的板数、编号、验证结果和交付摘要一致。
+2. 远程 MCP 输入文件从客户端上传到租户区的统一 token；
+3. Codex、DSH、Claude Code、Kimi Code 的共享黄金用例；
+4. 同一输入在不同 Host 下的板数、编号、验证结果和交付摘要一致。
 
 已完成：stdin/stdout 之外的远程 `/mcp` 会话、多租户认证、租户绑定、
-受控 input/output 路径、operator 角色门禁和租户产物下载。
+受控 input/output 路径、operator 角色门禁、租户产物下载、持久化调用审计
+和幂等重放。
 
 满足以上门禁后，MCP 才能称为 v1 完成。
 

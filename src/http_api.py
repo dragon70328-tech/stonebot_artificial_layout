@@ -54,6 +54,7 @@ from src.job_repository import build_job_repository
 from src.llm_client import LLMError
 from src.mcp_remote import TenantBoundPluginService
 from src.mcp_server import MCPServer
+from src.mcp_audit import MCPToolCallStore, audit_record
 from src.recognition_contracts import FeedbackScope
 from src.nesting_contracts import (
     OversizeMode,
@@ -65,6 +66,7 @@ from src.object_store import build_object_store
 from src.plugin_protocol import (
     MCP_PROTOCOL_VERSION,
     PLUGIN_VERSION,
+    tool_result,
 )
 from src.plugin_service import PluginJobService, StonebotProtocolError
 from src.session_store import (
@@ -1352,18 +1354,86 @@ async def remote_mcp_endpoint(
         if not read_only:
             _require_role(tenant, "operator")
 
-    try:
+    call_started = time.perf_counter()
+    call_store = MCPToolCallStore(_remote_tenant_root(tenant.tenant_id))
+    idempotency_key = ""
+    replayed = False
+    if method == "tools/call":
+        params = message.get("params") or {}
+        arguments = params.get("arguments") or {}
+        tool_name = str(params.get("name") or "")
+        idempotency_key = call_store.extract_key(params)
+        try:
+            idempotency = call_store.begin(
+                tool=tool_name,
+                arguments=arguments,
+                key=idempotency_key,
+            )
+            if idempotency and idempotency.get("status") == "complete":
+                payload = idempotency["response"]
+                replayed = True
+                result = dict(payload.get("result") or {})
+                result["_meta"] = {
+                    **(result.get("_meta") or {}),
+                    "stonebot/replayed": True,
+                }
+                payload = {**payload, "result": result}
+            else:
+                payload = server.handle(message)
+        except StonebotProtocolError as exc:
+            payload = {
+                "jsonrpc": "2.0",
+                "id": message.get("id"),
+                "result": tool_result(exc.to_dict(), is_error=True),
+            }
+        if (
+            not replayed
+            and idempotency_key
+            and isinstance(payload, dict)
+            and "result" in payload
+        ):
+            audit = audit_record(
+                tenant_id=tenant.tenant_id,
+                session_id=session_id,
+                request_id=message.get("id"),
+                tool=tool_name,
+                arguments=arguments,
+                response=payload,
+                duration_ms=(time.perf_counter() - call_started) * 1000,
+                replayed=False,
+            )
+            call_store.finish(
+                tool=tool_name,
+                arguments=arguments,
+                key=idempotency_key,
+                response=payload,
+                status=str(audit["status"]),
+            )
+        if isinstance(payload, dict) and "result" in payload:
+            audit = audit_record(
+                tenant_id=tenant.tenant_id,
+                session_id=session_id,
+                request_id=message.get("id"),
+                tool=tool_name,
+                arguments=arguments,
+                response=payload,
+                duration_ms=(time.perf_counter() - call_started) * 1000,
+                replayed=replayed,
+            )
+            try:
+                call_store.append_audit(audit)
+            except OSError as exc:
+                payload = {
+                    "jsonrpc": "2.0",
+                    "id": message.get("id"),
+                    "error": {
+                        "code": -32603,
+                        "message": "MCP audit write failed",
+                        "data": {"type": type(exc).__name__},
+                    },
+                }
+    else:
         payload = server.handle(message)
-    except StonebotProtocolError as exc:
-        payload = {
-            "jsonrpc": "2.0",
-            "id": message.get("id"),
-            "error": {
-                "code": -32000,
-                "message": exc.message,
-                "data": exc.to_dict(),
-            },
-        }
     headers = {
         "Mcp-Session-Id": session_id,
         "MCP-Protocol-Version": MCP_PROTOCOL_VERSION,

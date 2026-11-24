@@ -222,6 +222,35 @@ Remote sessions are tenant-bound:
 Deliverables are listed and downloaded only through `/mcp/artifacts`, which is
 scoped to the authenticated tenant.
 
+### Remote call audit and idempotency
+
+Every `tools/call` is appended to the tenant audit log:
+
+```text
+<tenant>/mcp_audit/tool_calls.jsonl
+```
+
+The audit stores tenant, session, request ID, tool name, argument hash, result
+hash, status, duration and replay state. Raw arguments and customer paths are
+not stored.
+
+Mutating clients may send an idempotency key in MCP metadata:
+
+```json
+{
+  "name": "stonebot_correct_drawing",
+  "arguments": {},
+  "_meta": {
+    "stonebot/idempotencyKey": "client-request-123"
+  }
+}
+```
+
+The same key and arguments return the stored first response with
+`_meta["stonebot/replayed"] = true`. Reusing the key with different arguments
+fails with `IDEMPOTENCY_CONFLICT`; a concurrent request fails with
+`IDEMPOTENCY_IN_PROGRESS`.
+
 ## Current limitations
 
 - MCP jobs use a versioned JSON/WKT context snapshot. Drawing parts, holes,
