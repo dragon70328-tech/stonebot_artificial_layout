@@ -24,6 +24,9 @@ Code@commit + config@commit + manifest@commit
 - `CorrectionRevision`：图纸修正版本链。
 - `NestingRevision`：排板请求、算法版本、布局、验证结果和统计的不可变版本。
 - `rollback_nesting`：切换当前生效的排板 revision，不覆盖旧版本。
+- Runtime 更新版本链：`current.json` 保存 `active/previous/history`。
+- `rollback_update.py` 可回退到上一版或指定历史版本。
+- 更新回滚会重新验证签名清单和目标版本全部文件；校验失败不切换。
 - 已确认图纸摘要变化后，旧排板 revision 会被拒绝回滚，避免跨图纸误用。
 - 内容寻址的 artifact 保留摘要，同一内容幂等，不同版本不覆盖。
 - 识别模型支持版本目录、备份和回滚。

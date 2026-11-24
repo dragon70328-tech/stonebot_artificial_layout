@@ -125,6 +125,10 @@ class LocalRuntimeLayout:
         return self.updates_dir / "staging"
 
     @property
+    def release_manifests_dir(self) -> Path:
+        return self.updates_dir / "manifests"
+
+    @property
     def current_release_path(self) -> Path:
         return self.root / "current.json"
 
@@ -158,6 +162,7 @@ class LocalRuntimeLayout:
             self.updates_dir,
             self.downloads_dir,
             self.update_staging_dir,
+            self.release_manifests_dir,
             self.logs_dir,
             self.config_dir,
         ):
@@ -177,6 +182,7 @@ class LocalRuntimeLayout:
             "license": str(self.license_dir),
             "versions": str(self.versions_dir),
             "updates": str(self.updates_dir),
+            "release_manifests": str(self.release_manifests_dir),
             "logs": str(self.logs_dir),
             "config": str(self.config_dir),
         }

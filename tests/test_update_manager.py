@@ -17,6 +17,7 @@ from src.release_manifest import (
     verify_release_manifest,
 )
 from src.update_manager import (
+    UpdateError,
     UpdateInstaller,
     UpdateVerificationError,
     candidate_for_update,
@@ -71,12 +72,93 @@ def test_update_stage_activate_and_rollback(tmp_path):
     assert pointer_2["active"]["version"] == "1.1.0"
     assert pointer_2["previous"]["version"] == "1.0.0"
 
-    rolled_back = installer.rollback()
+    rolled_back = installer.rollback(public_key=public)
     assert rolled_back["active"]["version"] == "1.0.0"
     assert rolled_back["previous"]["version"] == "1.1.0"
+    assert rolled_back["schema_version"] == 2
+    assert {item["version"] for item in rolled_back["history"]} == {
+        "1.0.0",
+        "1.1.0",
+    }
     assert json.loads(
         layout.current_release_path.read_text(encoding="utf-8")
     )["active"]["version"] == "1.0.0"
+
+
+def _install_release(
+    tmp_path: Path,
+    installer: UpdateInstaller,
+    private: Ed25519PrivateKey,
+    version: str,
+) -> None:
+    release = tmp_path / f"release-{version}"
+    release.mkdir()
+    (release / "app.bin").write_bytes(f"app-{version}".encode())
+    artifact = tmp_path / f"{version}.zip"
+    with zipfile.ZipFile(artifact, "w") as archive:
+        archive.write(release / "app.bin", "app.bin")
+    manifest = build_release_manifest(
+        release,
+        artifact,
+        product="stonebot",
+        version=version,
+        key_id="test-key",
+    ).sign(private)
+    installer.stage_release(manifest, artifact, private.public_key())
+    installer.activate(manifest, private.public_key())
+
+
+def test_rollback_can_target_any_recorded_release(tmp_path):
+    layout = LocalRuntimeLayout.resolve(tmp_path / "runtime-root")
+    installer = UpdateInstaller(layout)
+    private = Ed25519PrivateKey.generate()
+    public = private.public_key()
+    for version in ("1.0.0", "1.1.0", "1.2.0"):
+        _install_release(tmp_path, installer, private, version)
+
+    before = installer.read_current()
+    assert before["active"]["version"] == "1.2.0"
+    assert {item["version"] for item in before["history"]} == {
+        "1.0.0",
+        "1.1.0",
+        "1.2.0",
+    }
+
+    rolled_back = installer.rollback("1.0.0", public_key=public)
+    assert rolled_back["active"]["version"] == "1.0.0"
+    assert rolled_back["previous"]["version"] == "1.2.0"
+    assert (layout.versions_dir / "1.0.0" / "app.bin").read_bytes() == (
+        b"app-1.0.0"
+    )
+    assert [item["version"] for item in installer.available_releases(public)] == [
+        "1.2.0",
+        "1.1.0",
+        "1.0.0",
+    ]
+
+
+def test_rollback_revalidates_target_release(tmp_path):
+    layout = LocalRuntimeLayout.resolve(tmp_path / "runtime-root")
+    installer = UpdateInstaller(layout)
+    private = Ed25519PrivateKey.generate()
+    public = private.public_key()
+    _install_release(tmp_path, installer, private, "1.0.0")
+    _install_release(tmp_path, installer, private, "1.1.0")
+    (layout.versions_dir / "1.0.0" / "app.bin").write_bytes(b"tampered")
+
+    with pytest.raises(UpdateVerificationError, match="failed verification"):
+        installer.rollback("1.0.0", public_key=public)
+
+
+def test_rollback_requires_trusted_public_key(tmp_path):
+    layout = LocalRuntimeLayout.resolve(tmp_path / "runtime-root")
+    installer = UpdateInstaller(layout)
+    private = Ed25519PrivateKey.generate()
+    _install_release(tmp_path, installer, private, "1.0.0")
+    _install_release(tmp_path, installer, private, "1.1.0")
+
+    with pytest.raises(UpdateError, match="trusted public key"):
+        installer.rollback()
 
 
 def test_update_rejects_tampered_artifact(tmp_path):

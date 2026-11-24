@@ -22,13 +22,16 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from src.local_runtime import LocalRuntimeLayout
 from src.release_manifest import (
     ReleaseManifest,
+    load_release_manifest,
     verify_release_manifest,
+    write_release_manifest,
 )
 
 
 MAX_ARTIFACT_BYTES = 2 * 1024 * 1024 * 1024
 MAX_MANIFEST_BYTES = 1024 * 1024
 MAX_ARCHIVE_FILES = 20_000
+CURRENT_POINTER_VERSION = 2
 _VERSION_PATTERN = re.compile(
     r"^(?P<main>\d+(?:\.\d+)*)(?:[-+](?P<pre>[0-9A-Za-z.-]+))?$"
 )
@@ -276,6 +279,15 @@ class UpdateInstaller:
                     "release self-test returned false"
                 )
             os.replace(staging, final_dir)
+            try:
+                write_release_manifest(
+                    manifest,
+                    self.layout.release_manifests_dir
+                    / f"{manifest.version}.json",
+                )
+            except Exception:
+                shutil.rmtree(final_dir, ignore_errors=True)
+                raise
         except Exception:
             shutil.rmtree(staging, ignore_errors=True)
             raise
@@ -307,13 +319,19 @@ class UpdateInstaller:
     ) -> dict:
         version_dir = self.verify_staged(manifest, public_key)
         current = self.read_current()
+        history = self._history_entries(current)
         active = {
             "version": manifest.version,
             "manifest_digest": manifest.digest(),
             "activated_at": _utc_now(),
         }
+        history = [
+            item for item in history if item.get("version") != manifest.version
+        ]
+        history.append(active)
         pointer = {
-            "schema_version": 1,
+            "schema_version": CURRENT_POINTER_VERSION,
+            "generation": int(current.get("generation") or 0) + 1,
             "active": active,
             "previous": (
                 current.get("active")
@@ -321,30 +339,113 @@ class UpdateInstaller:
                 != manifest.version
                 else current.get("previous")
             ),
+            "history": history,
             "release_directory": str(version_dir),
         }
         self._write_current(pointer)
         return pointer
 
-    def rollback(self) -> dict:
+    def available_releases(
+        self,
+        public_key: Ed25519PublicKey | None = None,
+    ) -> list[dict]:
+        """Return staged releases, optionally verifying every file inventory."""
+        current = self.read_current()
+        active_version = str((current.get("active") or {}).get("version") or "")
+        releases: list[dict] = []
+        for manifest_path in sorted(
+            self.layout.release_manifests_dir.glob("*.json")
+        ):
+            try:
+                manifest = load_release_manifest(manifest_path)
+            except Exception:
+                continue
+            version_dir = self.layout.versions_dir / manifest.version
+            if not version_dir.is_dir():
+                continue
+            verified = False
+            if public_key is not None:
+                self._verify_version_integrity(manifest.version, public_key)
+                verified = True
+            releases.append(
+                {
+                    "version": manifest.version,
+                    "manifest_digest": manifest.digest(),
+                    "active": manifest.version == active_version,
+                    "verified": verified,
+                    "release_directory": str(version_dir),
+                }
+            )
+        return sorted(
+            releases,
+            key=lambda item: version_key(str(item["version"])),
+            reverse=True,
+        )
+
+    def rollback(
+        self,
+        version: str | None = None,
+        *,
+        public_key: Ed25519PublicKey | None = None,
+        allow_unverified: bool = False,
+    ) -> dict:
+        """Switch to a previous or explicitly selected staged release.
+
+        New rollbacks require the trusted public key and revalidate the signed
+        manifest plus every installed file. ``allow_unverified`` exists only as
+        an explicit migration escape hatch for legacy releases staged before
+        manifests were retained.
+        """
         current = self.read_current()
         active = current.get("active") or {}
         previous = current.get("previous") or {}
-        version = str(previous.get("version") or "")
-        if not version:
+        target_version = str(version or previous.get("version") or "")
+        if not target_version:
             raise UpdateError("no previous release is available")
-        version_dir = self.layout.versions_dir / version
+        target_version = self._safe_version(target_version)
+        if target_version == str(active.get("version") or ""):
+            return current
+        version_dir = self.layout.versions_dir / target_version
         if not version_dir.is_dir():
             raise UpdateError(
-                f"previous release directory is missing: {version_dir}"
+                f"release directory is missing: {version_dir}"
             )
+        manifest_digest = (
+            self._verify_version_integrity(target_version, public_key).digest()
+            if public_key is not None
+            else None
+        )
+        if public_key is None and not allow_unverified:
+            raise UpdateError(
+                "rollback requires a trusted public key to verify the "
+                "target release"
+            )
+        history = self._history_entries(current)
+        selected = next(
+            (
+                item
+                for item in history
+                if str(item.get("version") or "") == target_version
+            ),
+            {},
+        )
+        restored = {
+            **selected,
+            "version": target_version,
+            "manifest_digest": manifest_digest
+            or selected.get("manifest_digest"),
+            "activated_at": _utc_now(),
+        }
+        history = [
+            item for item in history if item.get("version") != target_version
+        ]
+        history.append(restored)
         pointer = {
-            "schema_version": 1,
-            "active": {
-                **previous,
-                "activated_at": _utc_now(),
-            },
+            "schema_version": CURRENT_POINTER_VERSION,
+            "generation": int(current.get("generation") or 0) + 1,
+            "active": restored,
             "previous": active or None,
+            "history": history,
             "release_directory": str(version_dir),
         }
         self._write_current(pointer)
@@ -358,9 +459,65 @@ class UpdateInstaller:
             payload = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
             raise UpdateError(f"invalid current release pointer: {exc}") from exc
-        if int(payload.get("schema_version", 0)) != 1:
+        if int(payload.get("schema_version", 0)) not in {1, CURRENT_POINTER_VERSION}:
             raise UpdateError("unsupported current release pointer version")
         return payload
+
+    @staticmethod
+    def _history_entries(current: dict) -> list[dict]:
+        history: list[dict] = []
+        seen: set[str] = set()
+        for item in current.get("history") or []:
+            if not isinstance(item, dict):
+                continue
+            version = str(item.get("version") or "")
+            if not version or version in seen:
+                continue
+            seen.add(version)
+            history.append(dict(item))
+        active = current.get("active") or {}
+        active_version = str(active.get("version") or "")
+        if active_version and active_version not in seen:
+            history.append(dict(active))
+        return history
+
+    @staticmethod
+    def _safe_version(value: str) -> str:
+        if not _VERSION_PATTERN.fullmatch(value) or ".." in value:
+            raise UpdateError(f"invalid release version: {value!r}")
+        return value
+
+    def _verify_version_integrity(
+        self,
+        version: str,
+        public_key: Ed25519PublicKey,
+    ) -> ReleaseManifest:
+        version = self._safe_version(version)
+        manifest_path = (
+            self.layout.release_manifests_dir / f"{version}.json"
+        )
+        if not manifest_path.is_file():
+            raise UpdateVerificationError(
+                f"release manifest record is missing: {manifest_path}"
+            )
+        manifest = load_release_manifest(manifest_path)
+        if manifest.version != version:
+            raise UpdateVerificationError(
+                "stored release manifest version does not match its filename"
+            )
+        verify_release_manifest(
+            manifest,
+            public_key,
+            expected_product=self.product,
+            expected_channel=self.channel,
+        )
+        version_dir = self.layout.versions_dir / version
+        if not version_dir.is_dir():
+            raise UpdateVerificationError(
+                f"release directory is missing: {version_dir}"
+            )
+        self._verify_installed_inventory(manifest, version_dir)
+        return manifest
 
     def _write_current(self, pointer: dict) -> None:
         path = self.layout.current_release_path
