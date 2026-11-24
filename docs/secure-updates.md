@@ -96,7 +96,28 @@ python -X utf8 scripts\check_update.py `
 ```powershell
 python -X utf8 scripts\install_update.py `
   --manifest-url https://updates.example.com/stable/release.json `
-  --public-key-file .\release-public-key.txt
+  --public-key-file .\release-public-key.txt `
+  --backup-dir "D:\StoneBotBackups"
+```
+
+除非显式传入 `--allow-no-data-backup`，安装器要求用户选择备份目录。备份发生在
+staging 自检通过之后、版本激活之前；备份失败则不激活更新。
+
+备份使用 SQLite 在线备份 API，并生成逐文件 SHA-256 清单：
+
+```powershell
+python -X utf8 scripts\backup_runtime.py `
+  --root "$env:LOCALAPPDATA\StoneBot" `
+  --destination "D:\StoneBotBackups" `
+  --label manual
+```
+
+恢复只能写入新的空 Runtime 根目录，不允许原地覆盖正在使用的数据：
+
+```powershell
+python -X utf8 scripts\restore_runtime_snapshot.py `
+  --snapshot "D:\StoneBotBackups\20261124T120000000000Z_manual" `
+  --target-root "D:\StoneBotRecovered"
 ```
 
 列出当前版本、历史版本和可回退版本：

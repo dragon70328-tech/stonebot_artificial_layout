@@ -145,6 +145,10 @@ class LocalRuntimeLayout:
         return self.config_dir / "settings.json"
 
     @property
+    def data_version_path(self) -> Path:
+        return self.data_dir / "version.json"
+
+    @property
     def instance_lock_path(self) -> Path:
         return self.runtime_dir / "runtime.lock"
 
@@ -177,6 +181,7 @@ class LocalRuntimeLayout:
             "jobs": str(self.jobs_dir),
             "sessions": str(self.sessions_dir),
             "artifacts": str(self.artifacts_dir),
+            "data_version": str(self.data_version_path),
             "profiles": str(self.profiles_dir),
             "plugins": str(self.plugins_dir),
             "license": str(self.license_dir),
@@ -302,3 +307,46 @@ def acquire_runtime_instance(
         layout.instance_lock_path,
         timeout_seconds=timeout_seconds,
     ).acquire()
+
+
+def read_data_version(layout: LocalRuntimeLayout) -> int:
+    """Read the local data compatibility version; missing legacy marker is v1."""
+    path = layout.data_version_path
+    if not path.exists():
+        return 1
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        version = int(payload.get("data_version", 0))
+    except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"invalid data version marker: {path}") from exc
+    if version < 1:
+        raise ValueError(f"invalid data version: {version}")
+    return version
+
+
+def write_data_version(
+    layout: LocalRuntimeLayout,
+    version: int,
+) -> Path:
+    """Atomically persist the local data compatibility version."""
+    version = int(version)
+    if version < 1:
+        raise ValueError("data version must be positive")
+    layout.ensure()
+    path = layout.data_version_path
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "data_version": version,
+            },
+            ensure_ascii=False,
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    os.replace(temporary, path)
+    return path

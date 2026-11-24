@@ -27,6 +27,10 @@ Code@commit + config@commit + manifest@commit
 - Runtime 更新版本链：`current.json` 保存 `active/previous/history`。
 - `rollback_update.py` 可回退到上一版或指定历史版本。
 - 更新回滚会重新验证签名清单和目标版本全部文件；校验失败不切换。
+- 本地数据版本写入 `data/version.json`，缺失的旧目录按版本 1 处理。
+- `backup_runtime.py` 创建带逐文件 SHA-256 清单的数据快照。
+- SQLite 使用在线备份 API，不直接复制活跃数据库文件。
+- `restore_runtime_snapshot.py` 只恢复到新的空 Runtime 根目录。
 - 已确认图纸摘要变化后，旧排板 revision 会被拒绝回滚，避免跨图纸误用。
 - 内容寻址的 artifact 保留摘要，同一内容幂等，不同版本不覆盖。
 - 识别模型支持版本目录、备份和回滚。
@@ -45,6 +49,10 @@ Code@commit + config@commit + manifest@commit
 6. 文件锁、任务队列和当前 worker 状态；
 7. 密钥和许可证状态的安全备份；
 8. 恢复演练记录。
+
+当前安装更新时，除非显式跳过，必须在 staging 自检后、版本激活前创建数据快照。
+快照失败则更新不会激活。备份期间如果业务进程仍在写入，非 SQLite 文件只能保证
+复制时刻一致；生产升级应停止 API 和 worker 后执行。
 
 建议使用：
 
