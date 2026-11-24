@@ -230,6 +230,18 @@ sharing the data root can reload the tenant, tool profile and timestamps after a
 service restart. Expired sessions are removed after 24 hours, with a default
 maximum of 256 records.
 
+REST and MCP jobs share one control plane:
+
+- `GET /jobs` lists both sources and marks each entry as `rest` or `mcp`;
+- `GET /jobs/{id}` resolves either source;
+- confirmation, structured correction, cancellation and artifact download
+  dispatch to the matching runtime;
+- REST-only task rows/events return an explicit empty or conflict response for
+  MCP jobs.
+
+The physical job directories are still separate during migration. The control
+plane does not pretend an MCP job is an AgentRuntime job.
+
 Remote sessions are tenant-bound:
 
 - `tenant_id` is injected from authentication;

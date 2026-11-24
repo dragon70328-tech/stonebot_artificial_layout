@@ -87,6 +87,7 @@ from src.task_queue import SqliteTaskQueue, Task, build_task_queue
 from src.task_events import TaskEventBroker, format_sse
 from src.tenant_store import TenantError, build_tenant_store
 from src.units import UnitSystem
+from src.unified_jobs import UnifiedJobCatalog
 from src.workflow_session import WorkflowStage
 
 
@@ -196,6 +197,8 @@ class JobCreateRequest(BaseModel):
 class ConfirmationRequest(BaseModel):
     decision: str
     feedback_scope: FeedbackScope = FeedbackScope.PROJECT
+    output_directory: str | None = None
+    overwrite: bool = False
 
 
 class ReviewRequest(BaseModel):
@@ -1204,6 +1207,21 @@ _TOOL_DEFINITIONS_BY_NAME = {
 _REMOTE_MCP_EXECUTOR = RemoteToolExecutor(PROJECT_ROOT)
 
 
+def _unified_jobs() -> UnifiedJobCatalog | None:
+    root = getattr(manager, "root", None)
+    repository = getattr(manager, "job_repository", None)
+    if root is None or repository is None:
+        return None
+    return UnifiedJobCatalog(root, manager)
+
+
+def _job_source(job_id: str, tenant_id: str) -> str | None:
+    catalog = _unified_jobs()
+    if catalog is None:
+        return "rest"
+    return catalog.source_for_job(job_id, tenant_id)
+
+
 @asynccontextmanager
 async def lifespan(app):
     yield
@@ -1218,11 +1236,20 @@ app = FastAPI(
 
 
 def _require_job_tenant(job_id: str, auth: TenantAuth) -> None:
-    try:
-        actual_tenant = manager.tenant_for_job(job_id)
-    except JobStateError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    _ensure_tenant_match(auth, actual_tenant)
+    catalog = _unified_jobs()
+    source = (
+        catalog.source_for_job(job_id, auth.tenant_id)
+        if catalog is not None
+        else "rest"
+    )
+    if source is None:
+        raise HTTPException(status_code=404, detail=f"job not found: {job_id}")
+    if source == "rest":
+        try:
+            actual_tenant = manager.tenant_for_job(job_id)
+        except JobStateError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        _ensure_tenant_match(auth, actual_tenant)
 
 
 @app.get("/health")
@@ -2155,7 +2182,14 @@ def create_job(
 def list_jobs(
     tenant: TenantAuth = Depends(get_authenticated_tenant),
 ) -> dict[str, Any]:
-    return {"jobs": manager.list_jobs(tenant.tenant_id)}
+    catalog = _unified_jobs()
+    return {
+        "jobs": (
+            catalog.list_jobs(tenant.tenant_id)
+            if catalog is not None
+            else manager.list_jobs(tenant.tenant_id)
+        )
+    }
 
 
 @app.get("/jobs/{job_id}")
@@ -2165,8 +2199,17 @@ def get_job(
 ) -> dict[str, Any]:
     _require_job_tenant(job_id, tenant)
     try:
-        return manager.get(job_id).status()
-    except JobStateError as exc:
+        catalog = _unified_jobs()
+        return (
+            catalog.status(job_id, tenant.tenant_id)
+            if catalog is not None
+            else {
+                **manager.get(job_id).status(),
+                "source": "rest",
+                "tenant_id": tenant.tenant_id,
+            }
+        )
+    except (JobStateError, KeyError) as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
@@ -2176,12 +2219,22 @@ def stream_job_events(
     tenant: TenantAuth = Depends(get_authenticated_tenant),
 ) -> StreamingResponse:
     _require_job_tenant(job_id, tenant)
-    try:
-        manager.get(job_id)
-    except JobStateError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    catalog = _unified_jobs()
+    source = _job_source(job_id, tenant.tenant_id)
 
     def event_stream():
+        if source == "mcp" and catalog is not None:
+            yield format_sse(
+                {
+                    "event": "job_snapshot",
+                    "data": catalog.status(job_id, tenant.tenant_id),
+                }
+            )
+            return
+        try:
+            manager.get(job_id)
+        except JobStateError:
+            return
         for event in manager.iter_job_events(job_id):
             yield format_sse(event)
 
@@ -2201,6 +2254,8 @@ def list_job_tasks(
     tenant: TenantAuth = Depends(get_authenticated_tenant),
 ) -> dict[str, Any]:
     _require_job_tenant(job_id, tenant)
+    if _job_source(job_id, tenant.tenant_id) == "mcp":
+        return {"job_id": job_id, "tasks": []}
     try:
         manager.get(job_id)
     except JobStateError as exc:
@@ -2219,6 +2274,11 @@ def retry_job_task(
 ) -> JSONResponse:
     _require_role(tenant, "operator")
     _require_job_tenant(job_id, tenant)
+    if _job_source(job_id, tenant.tenant_id) == "mcp":
+        raise HTTPException(
+            status_code=409,
+            detail="MCP jobs execute tools directly and have no REST task row",
+        )
     try:
         task = manager.retry_task(job_id, task_id)
     except JobStateError as exc:
@@ -2238,8 +2298,17 @@ def download_artifact(
 ) -> Response:
     _require_job_tenant(job_id, tenant)
     try:
-        data, filename = manager.get_artifact_bytes(job_id, artifact_name)
-    except JobStateError as exc:
+        catalog = _unified_jobs()
+        data, filename = (
+            catalog.artifact_bytes(
+                job_id,
+                artifact_name,
+                tenant.tenant_id,
+            )
+            if catalog is not None
+            else manager.get_artifact_bytes(job_id, artifact_name)
+        )
+    except (JobStateError, KeyError) as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     safe_filename = _safe_download_name(filename)
     return Response(
@@ -2258,6 +2327,11 @@ def get_drawing_preview(
 ) -> dict[str, Any]:
     _require_role(tenant, "operator")
     _require_job_tenant(job_id, tenant)
+    if _job_source(job_id, tenant.tenant_id) == "mcp":
+        raise HTTPException(
+            status_code=409,
+            detail="MCP job preview is available through its MCP artifact/resource endpoints",
+        )
     try:
         runtime = manager.get(job_id)
         return build_drawing_preview(runtime.context)
@@ -2273,6 +2347,42 @@ def correct_job(
 ) -> dict[str, Any]:
     _require_role(tenant, "operator")
     _require_job_tenant(job_id, tenant)
+    catalog = _unified_jobs()
+    if (
+        catalog is not None
+        and catalog.source_for_job(job_id, tenant.tenant_id) == "mcp"
+    ):
+        service = catalog.mcp_service(tenant.tenant_id)
+        try:
+            if request.operations:
+                plan = CorrectionPlan(
+                    instruction=request.instruction,
+                    operations=request.operations,
+                    feedback_scope=request.feedback_scope,
+                )
+            else:
+                context = service.list_correction_targets(
+                    {"job_id": job_id, "limit": 200}
+                )
+                plan = CorrectionPlanner().plan(
+                    request.instruction,
+                    context=context,
+                    target_ids=request.target_ids,
+                )
+            correction = service.correct_drawing(
+                {
+                    "job_id": job_id,
+                    "plan": plan.model_dump(mode="json"),
+                }
+            )
+        except LLMError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except (StonebotProtocolError, RuntimeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {
+            **service.job_status({"job_id": job_id}),
+            "correction": correction,
+        }
     runtime = manager.get(job_id)
     try:
         if request.operations:
@@ -2308,6 +2418,40 @@ def confirm_job(
 ) -> JSONResponse:
     _require_role(tenant, "operator")
     _require_job_tenant(job_id, tenant)
+    catalog = _unified_jobs()
+    if (
+        catalog is not None
+        and catalog.source_for_job(job_id, tenant.tenant_id) == "mcp"
+    ):
+        service = catalog.mcp_service(tenant.tenant_id)
+        status = service.job_status({"job_id": job_id})
+        stage = str(status.get("stage") or "")
+        try:
+            if stage == "audited":
+                result = service.confirm_drawing(
+                    {"job_id": job_id, "decision": request.decision}
+                )
+            elif stage == "nested_reported":
+                result = service.confirm_nesting(
+                    {"job_id": job_id, "decision": request.decision}
+                )
+            elif stage == "postprocess_confirmed":
+                result = service.finalize_job(
+                    {
+                        "job_id": job_id,
+                        "decision": request.decision,
+                        "output_directory": request.output_directory,
+                        "overwrite": request.overwrite,
+                    }
+                )
+            else:
+                raise StonebotProtocolError(
+                    "NO_CONFIRMATION_GATE",
+                    f"当前阶段 {stage} 没有可确认的门。",
+                )
+        except StonebotProtocolError as exc:
+            raise HTTPException(status_code=409, detail=exc.message) from exc
+        return JSONResponse(status_code=202, content=result)
     try:
         runtime = manager.confirm(
             job_id,
@@ -2326,6 +2470,11 @@ def run_job(
 ) -> JSONResponse:
     _require_role(tenant, "operator")
     _require_job_tenant(job_id, tenant)
+    if _job_source(job_id, tenant.tenant_id) == "mcp":
+        raise HTTPException(
+            status_code=409,
+            detail="MCP jobs advance through an explicit MCP gate tool",
+        )
     try:
         runtime = manager.run(job_id)
     except JobStateError as exc:
@@ -2341,8 +2490,13 @@ def cancel_job(
     _require_role(tenant, "operator")
     _require_job_tenant(job_id, tenant)
     try:
-        return manager.cancel(job_id).status()
-    except JobStateError as exc:
+        catalog = _unified_jobs()
+        return (
+            catalog.cancel(job_id, tenant.tenant_id)
+            if catalog is not None
+            else manager.cancel(job_id).status()
+        )
+    except (JobStateError, KeyError, StonebotProtocolError) as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 

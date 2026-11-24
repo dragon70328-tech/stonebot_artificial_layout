@@ -65,6 +65,36 @@ def _initialize(client: TestClient, tenant: str = "alpha") -> str:
     return response.headers["Mcp-Session-Id"]
 
 
+def _mcp_call(
+    client: TestClient,
+    session_id: str,
+    request_id: int,
+    name: str,
+    arguments: dict,
+    tenant: str = "alpha",
+) -> dict:
+    response = client.post(
+        "/mcp",
+        headers={
+            **_headers(tenant),
+            "Mcp-Session-Id": session_id,
+        },
+        json={
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "method": "tools/call",
+            "params": {
+                "name": name,
+                "arguments": arguments,
+            },
+        },
+    )
+    assert response.status_code == 200, response.text
+    payload = response.json()["result"]
+    assert payload["isError"] is False, payload
+    return payload["structuredContent"]
+
+
 def test_remote_mcp_initializes_tenant_session(remote_client):
     session_id = _initialize(remote_client)
     response = remote_client.post(
@@ -520,3 +550,91 @@ def test_remote_mcp_cancel_terminates_process(
         payload["result"]["structuredContent"]["error"]["code"]
         == "CALL_CANCELLED"
     )
+
+
+def test_rest_jobs_control_plane_lists_and_controls_mcp_jobs(
+    remote_client,
+    tmp_path,
+):
+    source = tmp_path / "control-plane.dxf"
+    doc = ezdxf.new("R2010")
+    doc.layers.add("PANEL")
+    doc.layers.add("NUM")
+    model = doc.modelspace()
+    for x, number in ((0.0, "P-1"), (500.0, "P-2")):
+        model.add_lwpolyline(
+            [(x, 0), (x + 400, 0), (x + 400, 300), (x, 300)],
+            close=True,
+            dxfattribs={"layer": "PANEL"},
+        )
+        label = model.add_text(number, dxfattribs={"layer": "NUM"})
+        label.set_placement((x + 200, 150))
+    doc.saveas(source)
+
+    rest_runtime = http_api.manager.create(
+        http_api.JobCreateRequest(
+            dxf_path=str(source),
+            tenant_id="alpha",
+            project_id="rest-control-plane",
+            width_mm=1000,
+            height_mm=800,
+            profile="quick",
+        ),
+        run_in_background=False,
+    )
+
+    uploaded = remote_client.post(
+        "/mcp/inputs/control-plane.dxf",
+        headers=_headers(),
+        content=source.read_bytes(),
+    )
+    dxf_uri = uploaded.json()["file_uri"]
+    session_id = _initialize(remote_client)
+    mcp_job = _mcp_call(
+        remote_client,
+        session_id,
+        40,
+        "stonebot_analyze_drawing",
+        {"dxf_path": dxf_uri, "project_id": "mcp-control-plane"},
+    )
+    _mcp_call(
+        remote_client,
+        session_id,
+        41,
+        "stonebot_configure_nesting",
+        {
+            "job_id": mcp_job["job_id"],
+            "width_mm": 1000,
+            "height_mm": 800,
+            "process": "bridge",
+            "kerf_mm": 3,
+            "quick": True,
+        },
+    )
+
+    listed = remote_client.get("/jobs", headers=_headers())
+    jobs = {item["job_id"]: item for item in listed.json()["jobs"]}
+    assert jobs[rest_runtime.session_id]["source"] == "rest"
+    assert jobs[mcp_job["job_id"]]["source"] == "mcp"
+
+    confirmed = remote_client.post(
+        f"/jobs/{mcp_job['job_id']}/confirm",
+        headers=_headers(),
+        json={"decision": "confirm"},
+    )
+    assert confirmed.status_code == 202
+    assert confirmed.json()["stage"] == "nested_reported"
+
+    status = remote_client.get(
+        f"/jobs/{mcp_job['job_id']}",
+        headers=_headers(),
+    )
+    assert status.status_code == 200
+    assert status.json()["source"] == "mcp"
+
+    cancelled = remote_client.post(
+        f"/jobs/{mcp_job['job_id']}/cancel",
+        headers=_headers(),
+    )
+    assert cancelled.status_code == 200
+    assert cancelled.json()["stage"] == "cancelled"
