@@ -5,6 +5,9 @@ __pycache__/
 .venv/
 venv/
 
+# Customer-derived DXF fixtures are private data, fetched by hash from object storage.
+tests/fixtures/dxf/*.dxf
+
 # backups
 _backup_*.zip
 _archive/

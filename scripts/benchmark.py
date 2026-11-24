@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import sys
 import tempfile
 import time
@@ -317,6 +318,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--include-slow", action="store_true", help="包含 slow 用例")
     parser.add_argument("--strict", action="store_true", help="skipped 用例视为失败")
     args = parser.parse_args(argv)
+    strict = args.strict or str(
+        os.environ.get("STONEBOT_REQUIRE_FIXTURES") or ""
+    ).strip().lower() in {"1", "true", "yes", "on"}
 
     wanted = {name.strip() for name in (args.names or "").split(",") if name.strip()}
     results: list[dict[str, Any]] = []
@@ -359,8 +363,8 @@ def main(argv: list[str] | None = None) -> int:
                 results.append(
                     {
                         "name": case["name"],
-                        "status": "skipped",
-                        "passed": True,
+                        "status": "failed" if strict else "skipped",
+                        "passed": not strict,
                         "reason": f"缺少样本 {case['input']}",
                     }
                 )
@@ -423,7 +427,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(f"报告: {json_path}")
 
-    if failed or (args.strict and skipped):
+    if failed or (strict and skipped):
         return 1
     return 0
 

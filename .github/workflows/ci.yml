@@ -10,6 +10,13 @@ jobs:
     # 固定后升级是显式动作，不会被动变。
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    env:
+      STONEBOT_FIXTURE_BUCKET: ${{ secrets.STONEBOT_FIXTURE_BUCKET }}
+      STONEBOT_S3_ENDPOINT_URL: ${{ secrets.STONEBOT_S3_ENDPOINT_URL }}
+      STONEBOT_S3_REGION: ${{ secrets.STONEBOT_S3_REGION }}
+      STONEBOT_S3_ACCESS_KEY_ID: ${{ secrets.STONEBOT_S3_ACCESS_KEY_ID }}
+      STONEBOT_S3_SECRET_ACCESS_KEY: ${{ secrets.STONEBOT_S3_SECRET_ACCESS_KEY }}
+      STONEBOT_FIXTURE_PREFIX: ${{ vars.STONEBOT_FIXTURE_PREFIX }}
     strategy:
       fail-fast: false
       matrix:
@@ -26,6 +33,16 @@ jobs:
         # 用 lock + dev 依赖：pytest / httpx 之前没声明，CI 只靠 runner 预装
         # 才能跑起来；requirements.lock.txt 记录本地实测的版本快照。
         run: pip install -r requirements-dev.txt
+
+      - name: Fetch private fixtures when configured
+        if: ${{ env.STONEBOT_FIXTURE_BUCKET != '' }}
+        run: python -X utf8 scripts/fetch_fixtures.py --strict --json fixture-report.json
+
+      - name: Require fetched fixtures
+        if: ${{ env.STONEBOT_FIXTURE_BUCKET != '' }}
+        shell: bash
+        run: echo "STONEBOT_REQUIRE_FIXTURES=1" >> "$GITHUB_ENV"
+
       - name: Run fast unit tests
         run: python -X utf8 -m pytest -q -m "not slow"
 
@@ -46,3 +63,28 @@ jobs:
         with:
           name: benchmark-report-${{ matrix.python-version }}
           path: benchmark_report.json
+
+  windows-platform-tests:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.10"
+          cache: pip
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+      - name: Run Windows platform tests
+        run: >-
+          python -X utf8 -m pytest -q
+          tests/test_secure_storage.py
+          tests/test_local_runtime.py
+          tests/test_update_manager.py
+          tests/test_release_manifest.py
+          tests/test_license_client.py
+          tests/test_license_service.py
+          tests/test_licensing.py
+          tests/test_task_capsule.py
+          tests/test_task_capsule_service.py
+          tests/test_object_store.py

@@ -1,5 +1,10 @@
 {
   "note": "从 output/ 与 _archive/ 抢救的幸存样本；output/<时间戳>_*/ 目录不在 git 中，已被清理过一次。",
+  "storage": {
+    "backend": "s3-compatible",
+    "prefix": "stonebot-fixtures/v1",
+    "object_key_template": "{prefix}/sha256/{sha256}.dxf"
+  },
   "files": [
     {
       "file": "CGR45final.dxf",
@@ -174,6 +179,19 @@
         "numbers": 754
       },
       "notes": "2026-11-14 按 case source_sha256 找回，现有读图结果与案例声明一致。"
+    },
+    {
+      "file": "citizen.dxf",
+      "sha256": "993cfcf6c693d817cdbaeb66a23513789995afaddb8b2af3f5a341473e8b2f1d",
+      "role": "raw upload (citizen 3525 件读图案例)",
+      "source": "历史图纸目录，私有 bucket 按 sha256 提供",
+      "drawing_profile": "citizen.json",
+      "expected_counts": {
+        "panels": 3525,
+        "holes": 0,
+        "numbers": 3525
+      },
+      "notes": "约 45MB，禁止进入 Git；由 scripts/fetch_fixtures.py 从私有 bucket 拉取。"
     }
   ]
 }

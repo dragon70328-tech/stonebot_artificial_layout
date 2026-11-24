@@ -1,5 +1,9 @@
 # 金标准样本（抢救版）
 
+> **存储边界**：客户 DXF 字节不进入 Git。`manifest.json` 保存文件名、
+> SHA-256、字节数和期望计数；原始文件由 `scripts/fetch_fixtures.py`
+> 从私有 S3/MinIO bucket 或私有挂载目录拉取并校验。
+
 ## 为什么在这里
 
 `scripts/check_output_cases.py` 的 6 个回归 case 原本指向
@@ -43,28 +47,52 @@
 - `outlets1_waterjet`
 - `outlets2_waterjet`
 
-## 体积现状（2026-11-14 更新）
+## 私有 bucket
 
-原先"保持 untracked、待拍板"的约定已经作废：`CGR45final.dxf`（6.9MB）、
-`countertop2.dxf`（2.0MB）、`mercury_numbered_原位.dxf`（1.0MB）**都已在
-版本控制内**，2026-10-16 又按同一做法补入 `加拿大3L.dxf`（2.8MB）、
-`福州万象城1.dxf`（1.7MB）、`加拿大IFC.dxf`（6.3MB）与
-`雪花白洗手台（小利）1.8.dxf`（0.8MB）——四份都是案例库里已有 sha256 的
-原始图纸，并且都已接入 `tests/test_validated_cases.py` 与
-`benchmark_cases.json`。仍是"源图不进仓库、门禁侧 skip"的只有
-`citizen.dxf`（45MB）读图门禁。2026-11-14 又从历史图纸目录找回 6 份案例源图，
-当前 `tests/fixtures/dxf/` 共 13 个 DXF、约 50.2MB。
+对象按内容寻址，默认 key 为：
 
-如果夹具继续增长（尤其 citizen 那种 45MB 量级），下面几条仍然可选：
+```text
+stonebot-fixtures/v1/sha256/<sha256>.dxf
+```
 
-1. **Git LFS** 追踪（需确认仓库/远端是否支持 LFS 配额）；
-2. **不做版本控制**，改为 `scripts/fetch_fixtures.py` + 哈希清单，从私有
-   bucket/服务器拉取，校验 sha256；
-3. **脱敏入库**：删除图层名中的客户/项目信息后再入库。
+CI 或本地应配置：
 
-大体积样本（如 citizen 45MB）建议**不入库**：用
-`scripts/backfill_validated_cases.py --sources <目录>` 在本地跑，CI 侧以
-`pytest.skip` 显式跳过并打印原因。
+```text
+STONEBOT_FIXTURE_BUCKET
+STONEBOT_S3_ENDPOINT_URL
+STONEBOT_S3_REGION
+STONEBOT_S3_ACCESS_KEY_ID
+STONEBOT_S3_SECRET_ACCESS_KEY
+STONEBOT_FIXTURE_PREFIX       # 可选，默认取 manifest.storage.prefix
+```
+
+只验证本地已有文件：
+
+```powershell
+.\.venv\Scripts\python.exe scripts\fetch_fixtures.py --verify-only --strict
+```
+
+从 bucket 拉取并严格校验：
+
+```powershell
+.\.venv\Scripts\python.exe scripts\fetch_fixtures.py --strict
+```
+
+从私有挂载目录拉取：
+
+```powershell
+.\.venv\Scripts\python.exe scripts\fetch_fixtures.py `
+  --source-dir D:\private-stonebot-fixtures --strict
+```
+
+列出需要上传到 bucket 的对象 key：
+
+```powershell
+.\.venv\Scripts\python.exe scripts\fetch_fixtures.py --list-keys
+```
+
+客户端下载会先写同目录临时文件，校验字节数和 SHA-256 后才原子替换目标；
+校验失败不会覆盖已有文件。
 
 ## 使用方式
 

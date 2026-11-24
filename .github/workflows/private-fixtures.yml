@@ -1,0 +1,41 @@
+name: private-fixtures
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 2 * * *"
+
+jobs:
+  golden-regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      STONEBOT_REQUIRE_FIXTURES: "1"
+      STONEBOT_FIXTURE_BUCKET: ${{ secrets.STONEBOT_FIXTURE_BUCKET }}
+      STONEBOT_S3_ENDPOINT_URL: ${{ secrets.STONEBOT_S3_ENDPOINT_URL }}
+      STONEBOT_S3_REGION: ${{ secrets.STONEBOT_S3_REGION }}
+      STONEBOT_S3_ACCESS_KEY_ID: ${{ secrets.STONEBOT_S3_ACCESS_KEY_ID }}
+      STONEBOT_S3_SECRET_ACCESS_KEY: ${{ secrets.STONEBOT_S3_SECRET_ACCESS_KEY }}
+      STONEBOT_FIXTURE_PREFIX: ${{ vars.STONEBOT_FIXTURE_PREFIX }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.10"
+          cache: pip
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+      - name: Fetch and verify private fixtures
+        run: python -X utf8 scripts/fetch_fixtures.py --strict --json fixture-report.json
+      - name: Run validated-case gates
+        run: python -X utf8 -m pytest -q tests/test_validated_cases.py
+      - name: Run full benchmark
+        run: python -X utf8 scripts/benchmark.py --include-slow --strict --json benchmark_report.json
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: private-fixture-reports
+          path: |
+            fixture-report.json
+            benchmark_report.json

@@ -119,6 +119,7 @@ stonebot_artificial_layout/
 | `docs/execution-plan-2026-10-31.md` | 经营与技术执行总纲：服务化定位、确定性闭环优先级、90 天节奏 |
 | `docs/saas-architecture-goal.md` | 平台长期架构与五个支柱（判断代码改动的标准） |
 | `docs/core-scope.md` | StoneBot Core 的 DXF 输入边界及外部 PDF 项目交付要求 |
+| `docs/recovery-and-rollback.md` | Git、任务版本、私有夹具和任意时间恢复的能力边界 |
 | `docs/saas-setup.md` | 当前搭建/运行/环境变量/租户认证 |
 | `docs/drawing-intake-subsystem.md` | 读图子系统设计（DXF 唯一输入） |
 | `docs/insert-block-recognition.md` | INSERT/嵌套块/MINSERT 展开规则与画像开关 |
@@ -655,8 +656,11 @@ fuzhou 修好后孔洞是 **35** 而不是声明的 36，原因已定位（不�
 绑成读图门禁——有夹具的案例断言复算件数；**声明值与现行代码的差异必须写进案例
 JSON 的 `known_deltas`**（不自动改写声明值），门禁按登记值放行并告警；差异一旦
 被修掉（当前值回到声明值），该条登记立刻失效变红，逼着删掉登记、恢复严格断言。
-没有夹具的案例 `skip` 并打印覆盖缺口；`tests/fixtures/benchmark_cases.json` 另补了
-`canada3l_read`。CI 保持全绿。
+客户 DXF 不进入 Git。`tests/fixtures/dxf/manifest.json` 只保存文件名、SHA-256、
+字节数和期望计数；原始文件由 `scripts/fetch_fixtures.py` 从私有 S3/MinIO bucket
+或私有挂载目录拉取。设置 `STONEBOT_REQUIRE_FIXTURES=1` 后，缺夹具直接失败，
+不再通过 `skip` 掩盖覆盖缺口。`tests/fixtures/benchmark_cases.json` 另补了
+`canada3l_read`。
 
 ### DXF 容差三分法：缺口 / 重复顶点 / 退化残点（2026-10-16 修复水星时确立）
 

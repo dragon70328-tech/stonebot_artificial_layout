@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import json
+import os
 import warnings
 from pathlib import Path
 
@@ -33,6 +34,16 @@ CASES_DIR = PROJECT_ROOT / "drawing_profiles" / "validated_cases"
 PROFILES_DIR = PROJECT_ROOT / "drawing_profiles"
 FIXTURES_DIR = PROJECT_ROOT / "tests" / "fixtures" / "dxf"
 REGISTRY_PATH = PROJECT_ROOT / "tests" / "fixtures" / "benchmark_cases.json"
+
+
+def _fixtures_required() -> bool:
+    return str(os.environ.get("STONEBOT_REQUIRE_FIXTURES") or "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
 
 def _fixture_index() -> dict[str, Path]:
     """夹具按内容建索引：案例的 source_sha256 只认内容，不认文件名。"""
@@ -88,6 +99,8 @@ def test_case_counts_match_library(case_id, case):
             if not digest
             else "源图未入库（tests/fixtures/dxf/ 里没有该 sha256）"
         )
+        if _fixtures_required():
+            pytest.fail(f"{case_id}：{reason}，严格夹具门禁要求源图可用")
         pytest.skip(f"{case_id}：{reason}，本案例暂不在门禁内")
 
     expected = case.get("expected_counts") or {}
