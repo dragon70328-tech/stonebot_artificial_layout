@@ -54,6 +54,7 @@ from src.nesting_contracts import (
 )
 from src.nesting_reviewer import find_reductions, load_nested_dxf
 from src.object_store import build_object_store
+from src.plugin_protocol import PLUGIN_VERSION
 from src.session_store import (
     SqliteWorkflowSessionStore,
     WorkflowSessionStore,
@@ -1205,6 +1206,7 @@ def health() -> dict[str, str]:
     return {
         "status": "ok",
         "service": "stonebot-nesting-api",
+        "version": PLUGIN_VERSION,
         "data_root": str(manager.root),
     }
 

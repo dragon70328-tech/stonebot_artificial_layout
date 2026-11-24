@@ -14,6 +14,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from src.local_runtime import LocalRuntimeLayout  # noqa: E402
 from src.release_manifest import public_key_from_base64  # noqa: E402
+from src.release_selftest import staged_release_selftest  # noqa: E402
 from src.update_manager import (  # noqa: E402
     UpdateInstaller,
     candidate_for_update,
@@ -91,7 +92,12 @@ def main(argv: list[str] | None = None) -> int:
             "--artifact-url must use HTTPS and the same origin as the manifest"
         )
     artifact = download_release_artifact(manifest, artifact_url, layout)
-    version_dir = installer.stage_release(manifest, artifact, public_key)
+    version_dir = installer.stage_release(
+        manifest,
+        artifact,
+        public_key,
+        self_test=staged_release_selftest,
+    )
     pointer = installer.activate(manifest, public_key)
     print(
         json.dumps(

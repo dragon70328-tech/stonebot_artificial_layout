@@ -211,6 +211,7 @@ def test_http_health(tmp_path, monkeypatch):
     payload = response.json()
     assert payload["status"] == "ok"
     assert payload["service"] == "stonebot-nesting-api"
+    assert payload["version"]
     assert payload["data_root"] == str(tmp_path)
 
 

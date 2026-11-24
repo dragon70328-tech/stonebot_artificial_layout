@@ -54,6 +54,7 @@
 - ZIP 路径穿越、绝对路径、符号链接、重复文件和文件数限制；
 - 解压后逐文件哈希校验；
 - 可选的无副作用自检回调；
+- 安装 CLI 会运行新版本内置的 `src.release_selftest`；
 - 解压到临时 staging 后原子重命名到 `versions/<version>`；
 - 为每个版本保存签名清单到 `updates/manifests/<version>.json`；
 - 原子写入 `current.json`；
@@ -62,6 +63,10 @@
 - 校验失败时保持当前版本不变。
 
 更新器不执行发布清单中的任意命令。自检只能由 Runtime 内部可信代码提供。
+
+发布包必须包含 `src/release_selftest.py`。自检在 staging 目录中以子进程运行，
+检查合成 DXF 读图、编号确认、排板、`NestingRevision`、后处理、排板 DXF 写出
+和回读。自检失败时不进入 `versions/<version>`，更不会切换 `current.json`。
 
 ## 命令
 
@@ -123,13 +128,28 @@ python -X utf8 scripts\rollback_update.py `
 回退只切换程序版本指针，不回退 `data/`、数据库、任务 revision 或客户输出。
 业务数据必须使用各自的快照、revision 和备份恢复。
 
+新版本启动后，启动器应调用：
+
+```powershell
+python -X utf8 scripts\verify_release_health.py `
+  --root "$env:LOCALAPPDATA\StoneBot" `
+  --health-url http://127.0.0.1:8000/health `
+  --public-key-file .\release-public-key.txt `
+  --auto-rollback
+```
+
+退出码：
+
+- `0`：健康且运行版本与 `current.json` 一致；
+- `1`：健康失败，未执行回退；
+- `2`：健康失败且已切换回上一版，启动器必须重启 Runtime。
+
 ## 尚未完成
 
 - Windows Authenticode 证书申请和签名流水线；
 - 模拟更新服务或 CDN；
 - 桌面端“发现更新/一键更新”界面；
 - 独立 updater helper 替换正在运行的主程序；
-- 新版本启动失败时的自动健康检查和自动回退；
 - 数据迁移脚本和兼容版本策略；
 - 稳定版、Beta 和离线更新包发布流程；
 - 公钥轮换和吊销清单。

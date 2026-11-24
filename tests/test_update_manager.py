@@ -211,6 +211,35 @@ def test_update_rejects_unsafe_archive_path(tmp_path):
     assert not (layout.root / "escape.txt").exists()
 
 
+def test_update_rejects_failed_release_selftest(tmp_path):
+    layout = LocalRuntimeLayout.resolve(tmp_path / "runtime-root")
+    installer = UpdateInstaller(layout)
+    private = Ed25519PrivateKey.generate()
+    public = private.public_key()
+    release = tmp_path / "release"
+    release.mkdir()
+    (release / "app.bin").write_bytes(b"app")
+    artifact = tmp_path / "release.zip"
+    with zipfile.ZipFile(artifact, "w") as archive:
+        archive.write(release / "app.bin", "app.bin")
+    manifest = build_release_manifest(
+        release,
+        artifact,
+        product="stonebot",
+        version="2.0.0",
+        key_id="test-key",
+    ).sign(private)
+
+    with pytest.raises(UpdateVerificationError, match="self-test"):
+        installer.stage_release(
+            manifest,
+            artifact,
+            public,
+            self_test=lambda _path: False,
+        )
+    assert not (layout.versions_dir / "2.0.0").exists()
+
+
 def test_update_candidate_and_version_comparison(tmp_path):
     private = Ed25519PrivateKey.generate()
     release = tmp_path / "release"
