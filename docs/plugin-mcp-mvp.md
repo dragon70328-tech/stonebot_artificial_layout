@@ -70,18 +70,21 @@ runs one synthetic drawing through `full`, `compact` and remote `minimal`
 transports and compares stages, parts, holes, numbered parts, sheet count,
 yield, validation errors and artifact types. It verifies tool-contract
 consistency. It also launches the Codex plugin launcher with the `minimal`
-profile and checks the DSH adapter declaration. It does not replace manual
-acceptance in each Host UI.
+profile, checks the DSH adapter declaration, and verifies the Claude Code and
+Kimi Code stdio configurations through the shared Host launcher. It does not
+replace manual acceptance in each Host UI.
 
 Every tool publishes an `outputSchema`, and the initialized MCP server reports
 the current schema/version/tool-profile contract digest. `next_actions` is
 filtered to tools available in the active profile, so a weak model is never
 directed to a hidden tool.
 
-The target adapter matrix is Codex, DeepSeek Harness, Claude Code and Kimi Code.
-Codex and DeepSeek Harness are the current reference implementations. A new
-platform is supported only after it passes the shared golden cases and delivery
-policy; listing or invoking tools alone is not sufficient.
+The adapter matrix is Codex, DeepSeek Harness, Claude Code and Kimi Code.
+Codex and DeepSeek Harness remain the Host UI reference implementations.
+Claude Code and Kimi Code currently have verified stdio declarations and launch
+tests under `integrations/`; their Host UI golden cases are still pending. A
+new platform is supported only after it passes the shared golden cases and
+delivery policy; listing or invoking tools alone is not sufficient.
 
 ## Adaptive profile learning
 
@@ -331,10 +334,10 @@ fails with `IDEMPOTENCY_CONFLICT`; a concurrent request fails with
 - MCP jobs use a versioned JSON/WKT context snapshot. Drawing parts, holes,
   correction revisions, nesting results, validation state and artifact paths
   can be restored after a process restart without pickling Shapely objects.
-- The DSH adapter currently links to an external Python runtime; it is not yet
-  a self-contained cross-machine Runtime package.
-- Claude Code and Kimi Code adapters are planned targets, not completed
-  integrations.
+- All current Host adapters link to an external Python runtime; they are not yet
+  self-contained cross-machine Runtime packages.
+- Claude Code and Kimi Code declarations and shared-launcher checks are
+  complete, but their real Host UI acceptance runs are still pending.
 - Cloud profile-pack ingestion, validation, signing and rollback are not yet
   implemented.
 - Cross-platform business-result conformance is the release gate; tool

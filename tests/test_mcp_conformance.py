@@ -13,3 +13,17 @@ def test_mcp_business_results_match_across_profiles_and_remote_transport():
     }
     assert result["host_adapters"]["codex_launcher_minimal"]["ok"] is True
     assert result["host_adapters"]["dsh_adapter_compact"]["ok"] is True
+    assert result["host_adapters"]["claude_code_config_compact"]["ok"] is True
+    assert result["host_adapters"]["kimi_code_config_compact"]["ok"] is True
+    assert (
+        result["host_adapters"]["claude_code_config_compact"][
+            "host_ui_verified"
+        ]
+        is False
+    )
+    assert (
+        result["host_adapters"]["kimi_code_config_compact"][
+            "host_ui_verified"
+        ]
+        is False
+    )

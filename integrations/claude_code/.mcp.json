@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "stonebot": {
+      "type": "stdio",
+      "command": "python",
+      "args": [
+        "-X",
+        "utf8",
+        "integrations/host_launcher.py",
+        "--tool-profile",
+        "compact",
+        "--host-name",
+        "claude_code"
+      ]
+    }
+  }
+}

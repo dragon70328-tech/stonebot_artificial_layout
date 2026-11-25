@@ -1,0 +1,31 @@
+{
+  "adapter_id": "claude-code-stonebot-artificial-stone-layout",
+  "version": "0.2.3",
+  "harness": "claude_code",
+  "transport": "mcp_stdio",
+  "requested_tool_profile": "compact",
+  "server_module": "src.mcp_server",
+  "launcher": "../host_launcher.py",
+  "host_name": "claude_code",
+  "command": [
+    "python",
+    "-X",
+    "utf8",
+    "integrations/host_launcher.py",
+    "--tool-profile",
+    "compact",
+    "--host-name",
+    "claude_code"
+  ],
+  "working_directory": "../..",
+  "config_file": ".mcp.json",
+  "system_prompt": "../deepseek_harness/system_prompt.md",
+  "fallback": {
+    "mode": "service_driven",
+    "gate_tool": "stonebot_advance_until_gate"
+  },
+  "acceptance": {
+    "contract_verified": true,
+    "host_ui_verified": false
+  }
+}

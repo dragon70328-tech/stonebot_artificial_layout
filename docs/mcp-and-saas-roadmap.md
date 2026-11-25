@@ -44,7 +44,8 @@ MCP 工具契约直接调用内部实现。
 和幂等重放、远程输入文件 URI、租户产物 URI、SSE progress、子进程执行和
 真实进程终止式取消、跨服务重启可恢复的持久化 MCP session，以及
 full/compact/remote-minimal 的合成业务一致性门禁、Codex 启动器检查和
-DSH 适配声明检查，以及 REST/MCP 统一任务列表、状态、确认、修正、取消和
+DSH 适配声明检查、Claude Code/Kimi Code 的 stdio 配置与共享启动器检查，
+以及 REST/MCP 统一任务列表、状态、确认、修正、取消和
 产物下载控制面。REST/MCP 的新旧任务元数据现在统一写入
 `unified_jobs.sqlite3`，运行载荷通过 `state_path` 兼容引用。
 

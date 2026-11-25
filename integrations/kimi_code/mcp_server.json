@@ -1,0 +1,16 @@
+{
+  "name": "stonebot",
+  "transport": "stdio",
+  "command": "python",
+  "args": [
+    "-X",
+    "utf8",
+    "integrations/host_launcher.py",
+    "--tool-profile",
+    "compact",
+    "--host-name",
+    "kimi_code"
+  ],
+  "cwd": "<repository-root>",
+  "env": {}
+}

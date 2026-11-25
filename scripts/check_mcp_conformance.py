@@ -361,6 +361,119 @@ def _check_dsh_adapter() -> dict[str, Any]:
     }
 
 
+def _launch_host_adapter(
+    root: Path,
+    host_name: str,
+    tool_profile: str,
+) -> dict[str, Any]:
+    launcher = PROJECT_ROOT / "integrations" / "host_launcher.py"
+    environment = os.environ.copy()
+    environment["STONEBOT_MCP_DATA_ROOT"] = str(root / f"{host_name}-launcher")
+    requests = [
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18"},
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/list",
+            "params": {},
+        },
+    ]
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-X",
+            "utf8",
+            str(launcher),
+            "--tool-profile",
+            tool_profile,
+            "--host-name",
+            host_name,
+        ],
+        cwd=PROJECT_ROOT,
+        env=environment,
+        input="".join(
+            json.dumps(item, ensure_ascii=False) + "\n"
+            for item in requests
+        ),
+        text=True,
+        encoding="utf-8",
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=30,
+        check=False,
+    )
+    responses = [
+        json.loads(line)
+        for line in completed.stdout.splitlines()
+        if line.strip()
+    ]
+    names = (
+        {
+            tool["name"]
+            for tool in responses[-1]["result"]["tools"]
+        }
+        if len(responses) >= 2
+        else set()
+    )
+    return {
+        "returncode": completed.returncode,
+        "tool_profile": tool_profile,
+        "tools_match": names == set(TOOL_PROFILES[tool_profile]),
+        "ok": completed.returncode == 0
+        and names == set(TOOL_PROFILES[tool_profile]),
+    }
+
+
+def _check_stdio_host_adapter(
+    root: Path,
+    directory: str,
+    expected_host_name: str,
+) -> dict[str, Any]:
+    adapter_root = PROJECT_ROOT / "integrations" / directory
+    adapter = json.loads(
+        (adapter_root / "adapter.json").read_text(encoding="utf-8")
+    )
+    config_name = adapter.get("config_file")
+    config = json.loads(
+        (adapter_root / str(config_name)).read_text(encoding="utf-8")
+    )
+    if "mcpServers" in config:
+        config = config["mcpServers"]["stonebot"]
+    command = [str(item) for item in config.get("command") or []]
+    command = [command[0], *(config.get("args") or [])] if command else []
+    expected_profile = adapter.get("requested_tool_profile")
+    declaration_ok = (
+        adapter.get("transport") == "mcp_stdio"
+        and expected_profile in TOOL_PROFILES
+        and adapter.get("server_module") == "src.mcp_server"
+        and adapter.get("host_name") == expected_host_name
+        and "integrations/host_launcher.py" in command
+        and expected_profile in command
+        and expected_host_name in command
+        and config.get("transport", "stdio") == "stdio"
+    )
+    launcher = _launch_host_adapter(
+        root,
+        expected_host_name,
+        str(expected_profile),
+    )
+    return {
+        "ok": declaration_ok and launcher["ok"],
+        "version": adapter.get("version"),
+        "tool_profile": expected_profile,
+        "declaration_ok": declaration_ok,
+        "launcher_ok": launcher["ok"],
+        "host_ui_verified": adapter.get("acceptance", {}).get(
+            "host_ui_verified"
+        ),
+    }
+
+
 def run_conformance() -> dict[str, Any]:
     with tempfile.TemporaryDirectory(
         prefix="stonebot_mcp_conformance_"
@@ -374,6 +487,16 @@ def run_conformance() -> dict[str, Any]:
         host_adapters = {
             "codex_launcher_minimal": _check_codex_launcher(root),
             "dsh_adapter_compact": _check_dsh_adapter(),
+            "claude_code_config_compact": _check_stdio_host_adapter(
+                root,
+                "claude_code",
+                "claude_code",
+            ),
+            "kimi_code_config_compact": _check_stdio_host_adapter(
+                root,
+                "kimi_code",
+                "kimi_code",
+            ),
         }
     reference = cases["codex_full"]
     mismatches = {
