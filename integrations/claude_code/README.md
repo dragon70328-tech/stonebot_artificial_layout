@@ -28,7 +28,7 @@ claude mcp add --transport stdio --scope local stonebot -- `
   integrations\host_launcher.py --tool-profile compact --host-name claude_code
 ```
 
-Load `../deepseek_harness/system_prompt.md` as the persistent StoneBot
+Load `../deepseek_harness/dsh_plugin/prompts/stonebot.md` as the persistent StoneBot
 instruction. It requires explicit human decisions at the drawing, nesting and
 final-delivery gates.
 

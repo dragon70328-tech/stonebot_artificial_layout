@@ -28,8 +28,8 @@ output/mcp_jobs/kimi_code
 ```
 
 Set `STONEBOT_MCP_DATA_ROOT` in the MCP server environment to override it.
-Load `../deepseek_harness/system_prompt.md` as Kimi's persistent StoneBot
-instruction.
+Load `../deepseek_harness/dsh_plugin/prompts/stonebot.md` as Kimi's persistent
+StoneBot instruction.
 
 ## Verification status
 

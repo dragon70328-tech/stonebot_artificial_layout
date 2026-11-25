@@ -338,26 +338,44 @@ def _check_codex_launcher(root: Path) -> dict[str, Any]:
 
 
 def _check_dsh_adapter() -> dict[str, Any]:
-    adapter_path = (
-        PROJECT_ROOT
-        / "integrations"
-        / "deepseek_harness"
-        / "adapter.json"
-    )
+    adapter_root = PROJECT_ROOT / "integrations" / "deepseek_harness"
+    adapter_path = adapter_root / "adapter.json"
     adapter = json.loads(adapter_path.read_text(encoding="utf-8"))
+    plugin_root = adapter_root / "dsh_plugin"
+    plugin_manifest = json.loads(
+        (plugin_root / "package.json").read_text(encoding="utf-8")
+    )
+    plugin_source = (plugin_root / "lib" / "index.js").read_text(
+        encoding="utf-8"
+    )
+    plugin_patch = (plugin_root / "cordis.patch.yml").read_text(
+        encoding="utf-8"
+    )
+    prompt_path = plugin_root / "prompts" / "stonebot.md"
+    prompt = prompt_path.read_text(encoding="utf-8")
     command = list(adapter.get("command") or [])
     ok = (
         adapter.get("transport") == "mcp_stdio"
         and adapter.get("requested_tool_profile") == "compact"
+        and adapter.get("version") == plugin_manifest.get("version")
         and "src.mcp_server" in command
         and "compact" in command
         and adapter.get("fallback", {}).get("gate_tool")
         == "stonebot_advance_until_gate"
+        and prompt_path.is_file()
+        and "用户不需要知道 MCP" in prompt
+        and "按桥切机排" in prompt
+        and "systemPrompt.section" in plugin_source
+        and "stonebot-agent-extension" in plugin_patch
+        and "--host-name" in plugin_patch
+        and "deepseek_harness" in plugin_patch
     )
     return {
         "ok": ok,
         "version": adapter.get("version"),
         "tool_profile": adapter.get("requested_tool_profile"),
+        "automatic_system_prompt": "systemPrompt.section" in plugin_source,
+        "natural_language_prompt": prompt_path.is_file(),
     }
 
 

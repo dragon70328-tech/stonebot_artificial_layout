@@ -11,9 +11,9 @@ from __future__ import annotations
 from typing import Any
 
 
-PLUGIN_VERSION = "0.2.3"
+PLUGIN_VERSION = "0.2.4"
 SCHEMA_VERSION = "0.1.0"
-MCP_CONTRACT_VERSION = "0.2.0"
+MCP_CONTRACT_VERSION = "0.2.1"
 MCP_PROTOCOL_VERSION = "2025-06-18"
 
 COMMON_TOOL_OUTPUT_SCHEMA: dict[str, Any] = {
@@ -34,8 +34,13 @@ COMMON_TOOL_OUTPUT_SCHEMA: dict[str, Any] = {
             "items": {"type": "string"},
         },
         "error": {
-            "type": "object",
-            "additionalProperties": True,
+            "anyOf": [
+                {
+                    "type": "object",
+                    "additionalProperties": True,
+                },
+                {"type": "null"},
+            ],
         },
     },
 }

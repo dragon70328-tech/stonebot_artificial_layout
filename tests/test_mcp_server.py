@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import io
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 from src.agent_contract import (
@@ -112,8 +114,20 @@ def test_dsh_plugin_exposes_localized_product_name():
         (plugin_root / "package.json").read_text(encoding="utf-8")
     )
 
-    assert manifest["version"] == "0.2.3"
+    assert manifest["version"] == "0.2.4"
     assert "locale" in manifest["files"]
+    assert "prompts" in manifest["files"]
+    assert "systemPrompt" in (
+        plugin_root / "lib" / "index.js"
+    ).read_text(encoding="utf-8")
+    assert "stonebot-agent-extension" in (
+        plugin_root / "cordis.patch.yml"
+    ).read_text(encoding="utf-8")
+    prompt = (
+        plugin_root / "prompts" / "stonebot.md"
+    ).read_text(encoding="utf-8")
+    assert "用户不需要知道 MCP" in prompt
+    assert "按桥切机排" in prompt
     for language in ("en", "zh"):
         locale = json.loads(
             (plugin_root / "locale" / f"{language}.json").read_text(
@@ -124,6 +138,39 @@ def test_dsh_plugin_exposes_localized_product_name():
             locale["meta"]["title"]
             == "StoneBot-Artificial-Stone-Layout"
         )
+
+
+def test_dsh_local_plugin_keeps_prompt_and_isolated_launcher(tmp_path):
+    output = tmp_path / "stonebot-dsh"
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-X",
+            "utf8",
+            str(
+                PROJECT_ROOT
+                / "integrations"
+                / "deepseek_harness"
+                / "make_local_plugin.py"
+            ),
+            "--python",
+            sys.executable,
+            "--output",
+            str(output),
+        ],
+        cwd=PROJECT_ROOT,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    patch = (output / "cordis.patch.yml").read_text(encoding="utf-8")
+    assert "stonebot-agent-extension" in patch
+    assert "host_launcher.py" in patch
+    assert "--host-name" in patch
+    assert "deepseek_harness" in patch
+    assert (output / "prompts" / "stonebot.md").is_file()
 
 
 def test_mcp_tool_call_returns_text_and_structured_content():
@@ -424,6 +471,8 @@ def test_tool_contract_has_output_schema_and_stable_digest():
 
     assert definitions
     assert all("outputSchema" in tool for tool in definitions)
+    error_schema = definitions[0]["outputSchema"]["properties"]["error"]
+    assert {"type": "null"} in error_schema["anyOf"]
     assert contract["contract_digest"] == tool_contract_digest("minimal")
     assert set(contract["tool_profiles"]) == {"full", "compact", "minimal"}
 

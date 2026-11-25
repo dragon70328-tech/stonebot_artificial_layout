@@ -13,7 +13,8 @@ It does not contain a second reading or nesting engine.
 
    with the repository root as the working directory.
 
-2. Load `system_prompt.md` as the persistent Stonebot instruction.
+2. The DSH bundle registers `dsh_plugin/prompts/stonebot.md` automatically.
+   Other Hosts can load the same file as their persistent Stonebot instruction.
 
 3. Set:
 
@@ -42,7 +43,7 @@ If the installed Harness does not support MCP:
    `PluginJobService` methods used by the MCP server.
 
 3. Do not duplicate prompts or workflow rules. Read the generated contract and
-   attach `system_prompt.md` to the Harness conversation.
+   attach `dsh_plugin/prompts/stonebot.md` to the Harness conversation.
 
 The current DeepSeek Harness plugin format has been verified against the
 installed version. `adapter.json` remains the Harness-neutral source for that
@@ -60,9 +61,12 @@ Verified on 2026-10-29 against DeepSeek Harness Desktop 0.2.1-rc.3:
   `total: 0`, and an empty job list without reading any files.
 - the model called `stonebot_analyze_drawing` on a real Chinese-path DXF and
   returned 6 panels, 4 holes, 0 audit issues and the `audited` human gate.
-- plugin `0.2.3` blocks automatic numbering when text labels exist but no
+- plugin `0.2.3+` blocks automatic numbering when text labels exist but no
   panel receives an original number, preventing arbitrary closed frames from
   being reported as audited panels.
+- plugin `0.2.4` registers natural-language StoneBot instructions directly in
+  DSH and allows successful structured results whose optional `error` value is
+  absent or null.
 
 The sandboxed development environment could not use DSH's normal pnpm installer
 because the existing pnpm store could not be hard-linked. The local test was

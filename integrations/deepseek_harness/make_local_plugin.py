@@ -35,13 +35,7 @@ def main() -> int:
         raise SystemExit(f"output already exists: {output}")
     shutil.copytree(template, output)
 
-    launcher = (
-        root
-        / "integrations"
-        / "codex_plugin"
-        / "scripts"
-        / "launch_mcp.py"
-    ).resolve()
+    launcher = (root / "integrations" / "host_launcher.py").resolve()
     python = Path(args.python).expanduser().resolve()
     if not launcher.exists():
         raise SystemExit(f"launcher not found: {launcher}")
@@ -51,6 +45,8 @@ def main() -> int:
     patch = (
         "# Generated for this machine by make_local_plugin.py.\n"
         "- insert:\n"
+        "    - id: stonebot-agent-extension\n"
+        '      name: "dsh-stonebot-artificial-stone-layout"\n'
         "    - id: mcp-stonebot\n"
         '      name: "@deepseek-ai/dsh-mcp-client"\n'
         "      config:\n"
@@ -63,6 +59,8 @@ def main() -> int:
         f"          - {_yaml_string(launcher.as_posix())}\n"
         '          - "--tool-profile"\n'
         f"          - {_yaml_string(args.tool_profile)}\n"
+        '          - "--host-name"\n'
+        '          - "deepseek_harness"\n'
         "        failOnStartupError: false\n"
     )
     (output / "cordis.patch.yml").write_text(patch, encoding="utf-8")
