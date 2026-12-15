@@ -1,0 +1,193 @@
+# StoneBot 领域本体与执行契约
+
+> 状态：实施基线（2026-12-15）
+> 目标：让 StoneBot Core 的实体、关系、证据、生命周期和操作可执行、可验证、可回放。
+
+## 1. 目标
+
+StoneBot 不是一个脚本集合，而是一个平台无关的领域运行时。它的核心资产是
+一组有身份、有版本、有关系、有证据、有生命周期的正式对象，以及只通过这些
+对象和契约执行的确定性操作。
+
+```text
+用户意图
+  -> Host Adapter / MCP / HTTP / CLI
+  -> 版本化操作契约
+  -> StoneBot Core 操作
+  -> 领域实体、证据、修订和产物
+  -> 校验、人工门、回读
+  -> 可追溯交付
+```
+
+Agent 和模型负责理解意图、选择受约束动作和解释结果；业务正确性由 Core 的
+契约、状态机、几何校验和回读门禁保证。
+
+## 2. 核心原则
+
+1. **可执行**：契约是 Python/Pydantic 模型和 JSON Schema，不是只存在文档里的
+   实体关系图。
+2. **单一事实来源**：同一业务对象只在一个模块定义，CLI、HTTP、MCP 和 UI
+   共享同一份契约。
+3. **不可变修订**：确认图纸和排板结果通过追加修订版本演进，不覆盖历史。
+4. **证据优先**：每个识别结论、分组、修正和决策都能追溯到原始实体、规则、
+   参数和工具版本。
+5. **失败关闭**：画像歧义、未知图纸族、低置信度或版本不兼容必须阻塞，禁止
+   静默猜测或把失败包装成成功。
+6. **人工门不可绕过**：编号确认、板数确认和最终交付必须留下 `Decision`。
+7. **生产运行时不自改代码**：新能力由离线开发环境产出，经回归、人工批准、
+   签名和发布后才进入 Runtime。
+
+## 3. 核心实体
+
+| 层 | 实体 | 主要模块 |
+|---|---|---|
+| 身份 | `Project`、`Job` | `src/ontology_contracts.py`、`src/workflow_session.py` |
+| 图纸 | `DrawingSource`、`DrawingRevision`、`RecognizedDrawing`、`RecognizedPanel`、`RecognizedHole`、`RecognizedText` | `src/contracts.py`、`src/recognized_contract.py` |
+| 审图 | `DrawingIssue`、`ReviewState`、`RecheckSummary`、`CorrectionEvent`、`CorrectionPlan`、`CorrectionOperation`、`CorrectionResult` | `src/contracts.py`、`src/correction_contracts.py` |
+| 规格组 | `SpecGroup`、`SpecGroupMember`、`SpecGroupExtraction` | `src/spec_group_contracts.py` |
+| 确认 | `ConfirmedDrawing` | `src/contracts.py`、`src/confirmed_drawing.py` |
+| 排板 | `SheetSpec`、`ProcessPolicy`、`CircularSawPolicy`、`NestingRequest`、`NestingRevision` | `src/nesting_contracts.py`、`src/nesting_revisions.py` |
+| 产物 | `ArtifactRecord` | `src/ontology_contracts.py`、`src/artifact_store.py` |
+| 决策 | `Decision` | `src/ontology_contracts.py` |
+| 证据 | `EvidenceRecord`、`DrawingIssue` | `src/ontology_contracts.py`、`src/contracts.py` |
+| 学习 | `RecognitionFeedback`、`CandidateSnapshot`、`ProfilePatch` | `src/recognition_contracts.py`、`src/plugin_service.py` |
+| 能力 | `CapabilityDescriptor` | `src/ontology_contracts.py` |
+
+## 4. 关系模型
+
+关系不是隐含在调用链里，而是通过 `src/ontology_registry.py` 声明的允许边：
+
+```text
+Project
+  ├─ contains ── Job
+  │               ├─ uses ── DrawingSource
+  │               ├─ produces ── Decision
+  │               ├─ produces ── ArtifactRecord
+  │               └─ produces ── NestingRevision
+  └─ contains ── DrawingSource
+                  └─ produces ── DrawingRevision
+                                  └─ produces ── RecognizedDrawing
+                                                  ├─ contains ── RecognizedPanel
+                                                  ├─ contains ── RecognizedText
+                                                  ├─ raises ── DrawingIssue
+                                                  └─ confirmed_as ── ConfirmedDrawing
+                                                                     └─ consumed_by ── NestingRequest
+                                                                                          ├─ uses ── SheetSpec
+                                                                                          ├─ uses ── ProcessPolicy
+
+NestingRevision ── satisfies ── NestingRequest
+NestingRevision ── produces ── ArtifactRecord
+
+DrawingRevision ── produces ── RecognizedDrawing
+SpecGroupExtraction ── produces ── SpecGroup
+SpecGroup ── contains ── SpecGroupMember
+SpecGroup ── materializes ── RecognizedPanel
+SpecGroup ── belongs_to ── DrawingRevision
+Decision ── references ── ArtifactRecord
+Decision ── confirms ── ConfirmedDrawing
+RecognitionFeedback ── derived_from ── CorrectionResult
+```
+
+规则：关系两端必须是已注册实体；未声明关系不能被本体层接受。排板只能读取
+`ConfirmedDrawing`，不得重新猜测原始 DXF 语义。
+
+## 5. 生命周期
+
+官方工作流阶段以 `src/workflow_session.py::WorkflowStage` 为准：
+
+```text
+uploaded
+ -> analyzed
+ -> profile_matched
+ -> read
+ -> audited
+ -> numbering_confirmed
+ -> nested_reported
+ -> postprocess_confirmed
+ -> completed
+```
+
+旁路状态：`blocked`、`cancelled`。历史版本通过新 revision 追加表达，不覆盖旧对象。
+
+## 6. 不变量
+
+1. 所有契约携带 `schema_version` 和稳定内容摘要；
+2. `ConfirmedDrawing`、`NestingRevision`、`ArtifactRecord`、`Decision` 产生后不可覆盖；
+3. 排板请求必须引用完整 `ConfirmedDrawing`、`SheetSpec` 和 `ProcessPolicy`；
+4. 未通过校验的排板不得进入交付；
+5. 未知/歧义图纸必须返回结构化阻塞，不能使用错误画像继续；
+6. 生产写入必须经过人工确认，保存目录必须由用户选择；
+7. 默认交付只有原位 DXF 和排板 DXF，Word 报告需显式请求；
+8. 任何新能力都必须声明输入/输出 Schema、前置条件、错误码和版本。
+
+## 7. Schema Registry 与版本化
+
+`src/ontology_registry.py::DEFAULT_ONTOLOGY_REGISTRY` 是统一契约目录：
+
+- 注册每个实体的 `schema_id`、`schema_version`、类别、不可变性和生命周期；
+- 注册允许的实体关系；
+- 导出 JSON Schema，包含 `$id` 和 `x-stonebot-schema-version`；
+- 校验实例的 `schema_version` 与注册版本一致；
+- 拒绝未注册实体和未声明关系。
+
+契约变更遵循兼容性规则：
+
+- 新增可选字段：兼容；
+- 删除/改名字段、改变语义或收紧取值范围：需要迁移；
+- 旧 artifact 必须可读或明确提示不可迁移；
+- 变更必须有迁移测试和兼容性测试。
+
+## 8. 能力扩展与离线开发闭环
+
+生产 Runtime 不编辑 Python 代码。能力缺口按以下链路处理：
+
+```text
+运行时阻塞
+  -> 结构化错误码 + 证据 + 输入摘要
+  -> 可回放任务胶囊
+  -> Codex/开发者在隔离环境分析
+  -> 优先画像/配置，其次策略，最后 Core 代码
+  -> 契约测试 + 金标准回归 + 扰动测试 + 影子对比
+  -> 人工批准
+  -> 签名能力包（CapabilityDescriptor + 版本）
+  -> 灰度启用、回放原任务、可回滚
+```
+
+`CapabilityDescriptor` 记录能力 ID、版本、输入/输出 Schema、错误码、确定性和
+人工确认要求。项目特例只能进入画像配置或策略参数，不能进入 Core 的条件分支。
+
+## 9. 验收与里程碑
+
+### A1 最小核心本体（当前基线）
+
+- 统一核心实体和关系注册；
+- 每个新实体具有 `schema_version` 和稳定摘要；
+- 关系注册拒绝未知端点和未声明边；
+- 契约与注册表测试全绿。
+
+### A2 Schema Registry 与迁移
+
+- 完整 JSON Schema 导出；
+- `v0.1 -> v0.2` 迁移样例与兼容性检查；
+- 废弃字段和新增字段规则。
+
+### A3 Artifact 血缘
+
+- `ArtifactRecord` 记录输入摘要、工具/能力版本、参数快照、代码环境、父产物；
+- 回退等于切换 revision/artifact 指针；
+- 重复执行相同 job key 可复现。
+
+### A4 垂直切片与 Golden Harness
+
+- RIVA `SpecGroup` 提取、预览、确认、原位 DXF、回读；
+- 平移、乱序、handle 重生成扰动测试；
+- Codex/DSH/远端 minimal 同业务摘要；
+- CGR45、Citizen ST-6/ST-8、RIVA、水刀异形和清单排板固定基准。
+
+## 10. 非目标
+
+- 不做通用企业知识图谱或 OWL/RDF 平台；
+- 不建设通用 Agent 框架；
+- 不让模型在生产任务中直接修改代码或画像；
+- 不用静态架构图替代可执行契约和回归测试；
+- 不把“拆了多少文件”当作本体进度。
