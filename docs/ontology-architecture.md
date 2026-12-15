@@ -51,7 +51,7 @@ Agent 和模型负责理解意图、选择受约束动作和解释结果；业�
 | 决策 | `Decision` | `src/ontology_contracts.py` |
 | 证据 | `EvidenceRecord`、`DrawingIssue` | `src/ontology_contracts.py`、`src/contracts.py` |
 | 学习 | `RecognitionFeedback`、`CandidateSnapshot`、`ProfilePatch` | `src/recognition_contracts.py`、`src/plugin_service.py` |
-| 能力 | `CapabilityDescriptor` | `src/ontology_contracts.py` |
+| 能力 | `CapabilityDescriptor`、`CapabilityGap` | `src/ontology_contracts.py`、`src/capability_registry.py` |
 
 ## 4. 关系模型
 
@@ -63,6 +63,7 @@ Project
   │               ├─ uses ── DrawingSource
   │               ├─ produces ── Decision
   │               ├─ produces ── ArtifactRecord
+  │               ├─ produces ── CapabilityGap
   │               └─ produces ── NestingRevision
   └─ contains ── DrawingSource
                   └─ produces ── DrawingRevision
@@ -155,6 +156,16 @@ uploaded
 
 `CapabilityDescriptor` 记录能力 ID、版本、输入/输出 Schema、错误码、确定性和
 人工确认要求。项目特例只能进入画像配置或策略参数，不能进入 Core 的条件分支。
+
+`src/capability_registry.py` 负责注册与协商能力：
+
+- 只接受输入/输出 Schema 已在 `DEFAULT_ONTOLOGY_REGISTRY` 注册的能力；
+- 按 `kind + input_schema + output_schema` 协商可用能力；
+- 无匹配能力时返回结构化错误，而不是退回自由 Agent 流程；
+- `CapabilityGap` 记录失败码、证据、输入摘要和下一步动作，作为离线 Codex
+  开发与回归的输入；
+- 失败码包括 `ambiguous_profile`、`unsupported_drawing_family`、
+  `capability_not_available`、`invalid_geometry` 等。
 
 ## 9. 验收与里程碑
 

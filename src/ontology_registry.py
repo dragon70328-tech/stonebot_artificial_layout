@@ -40,6 +40,7 @@ from src.nesting_contracts import (
 from src.ontology_contracts import (
     ArtifactRecord,
     CapabilityDescriptor,
+    CapabilityGap,
     Decision,
     EvidenceRecord,
     Job,
@@ -385,6 +386,11 @@ def build_default_registry() -> SchemaRegistry:
         category="capability",
         description="版本化 Core/画像/策略/工具能力描述",
     )
+    registry.register_entity(
+        CapabilityGap,
+        category="capability",
+        description="阻塞任务的离线能力缺口记录",
+    )
 
     relations = [
         ("Project", "contains", "Job", "many", True),
@@ -394,6 +400,7 @@ def build_default_registry() -> SchemaRegistry:
         ("Job", "produces", "ArtifactRecord", "many", False),
         ("Job", "produces", "NestingRevision", "many", False),
         ("Job", "produces", "SpecGroupExtraction", "many", False),
+        ("Job", "produces", "CapabilityGap", "many", False),
         ("DrawingSource", "produces", "DrawingRevision", "many", True),
         ("DrawingRevision", "produces", "RecognizedDrawing", "many", False),
         ("RecognizedDrawing", "contains", "RecognizedPanel", "many", False),

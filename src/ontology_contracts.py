@@ -8,6 +8,7 @@ them into one traceable domain graph.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from enum import Enum
 from typing import Any, Literal
 
 from pydantic import Field
@@ -109,3 +110,41 @@ class CapabilityDescriptor(Contract):
     deterministic: bool = True
     requires_human_confirmation: bool = False
     metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class FailureCode(str, Enum):
+    """Stable machine-readable failure codes for fail-closed workflows."""
+
+    AMBIGUOUS_PROFILE = "ambiguous_profile"
+    UNSUPPORTED_DRAWING_FAMILY = "unsupported_drawing_family"
+    CAPABILITY_NOT_AVAILABLE = "capability_not_available"
+    LOW_CONFIDENCE = "low_confidence"
+    INVALID_GEOMETRY = "invalid_geometry"
+    NUMBER_ASSIGNMENT_FAILED = "number_assignment_failed"
+    SCHEMA_INCOMPATIBLE = "schema_incompatible"
+    VERSION_INCOMPATIBLE = "version_incompatible"
+
+
+class CapabilityGap(Contract):
+    """Structured record of a task blocked by a missing/unsupported capability.
+
+    It is the bridge between the deterministic Runtime and the offline
+    Codex/developer authoring workflow; it never contains executable code.
+    """
+
+    gap_id: str = Field(min_length=1)
+    job_id: str | None = None
+    drawing_id: str | None = None
+    failure_code: FailureCode
+    message: str = ""
+    capability_kind: Literal[
+        "core",
+        "strategy",
+        "profile",
+        "tool",
+        "adapter",
+    ] | None = None
+    evidence: list[EvidenceRecord] = Field(default_factory=list)
+    input_digest: str | None = None
+    next_actions: list[str] = Field(default_factory=list)
+    created_at: datetime = Field(default_factory=_utc_now)
