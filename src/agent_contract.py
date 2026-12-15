@@ -25,6 +25,7 @@ from src.plugin_protocol import (
 TOOL_PROFILES: dict[str, list[str]] = {
     "full": [
         "stonebot_analyze_drawing",
+        "stonebot_extract_spec_groups",
         "stonebot_configure_nesting",
         "stonebot_list_drawing_issues",
         "stonebot_list_correction_targets",
@@ -57,6 +58,7 @@ TOOL_PROFILES: dict[str, list[str]] = {
     ],
     "compact": [
         "stonebot_analyze_drawing",
+        "stonebot_extract_spec_groups",
         "stonebot_configure_nesting",
         "stonebot_list_drawing_issues",
         "stonebot_list_correction_targets",

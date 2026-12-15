@@ -24,6 +24,12 @@ from src.agent_runtime import AgentRuntime
 from src.constraints import PROFILE_MIN_SHEETS, PROFILES
 from src.correction_contracts import CorrectionPlan
 from src.drawing_corrections import build_correction_context
+from src.drawing_profile import (
+    ambiguous_profile_candidates,
+    analyze_drawing,
+    load_profiles,
+    rank_profiles,
+)
 from src.nesting_contracts import (
     CircularSawPolicy,
     OversizeMode,
@@ -64,6 +70,11 @@ from src.profile_learning import (
 )
 from src.session_store import WorkflowSessionStore
 from src.slab_texture import generate_textured_package
+from src.spec_group_dxf import write_spec_group_dxf
+from src.spec_group_extraction import (
+    ContainedSpecGroupConfig,
+    extract_contained_spec_groups,
+)
 from src.task_capsule import (
     create_task_capsule,
     extract_task_capsule,
@@ -162,6 +173,36 @@ class PluginJobService:
         dxf_path = dxf_path.resolve()
         tenant_id = str(args.get("tenant_id") or "default")
         project_id = str(args.get("project_id") or dxf_path.stem)
+        safe_tenant = _safe_id(tenant_id, "default")
+        safe_project = _safe_id(project_id, "project")
+        override = matching_profile_override(
+            dxf_path,
+            override_root_for_project(
+                self.data_root,
+                safe_tenant,
+                safe_project,
+            ),
+        )
+        if override is None:
+            try:
+                fingerprint = analyze_drawing(dxf_path)
+                profiles = load_profiles(
+                    PROJECT_ROOT / "drawing_profiles"
+                )
+                ranked = rank_profiles(fingerprint, profiles)
+                ambiguity = ambiguous_profile_candidates(
+                    fingerprint,
+                    ranked,
+                )
+            except Exception:  # noqa: BLE001 - preflight is fail-open
+                ambiguity = None
+            if ambiguity is not None:
+                raise StonebotProtocolError(
+                    "ambiguous_profile",
+                    str(ambiguity),
+                    details=ambiguity.details,
+                    allowed_actions=["stonebot_analyze_drawing"],
+                )
         job_id = f"stonebot-{uuid.uuid4().hex}"
         output_dir = self.jobs_root / job_id / "run"
         manifest = {
@@ -186,16 +227,6 @@ class PluginJobService:
         }
         self._manifests[job_id] = manifest
         runtime = self._make_runtime(manifest)
-        safe_tenant = _safe_id(tenant_id, "default")
-        safe_project = _safe_id(project_id, "project")
-        override = matching_profile_override(
-            dxf_path,
-            override_root_for_project(
-                self.data_root,
-                safe_tenant,
-                safe_project,
-            ),
-        )
         if override is not None:
             profile_override, meta = override
             runtime.context.drawing_profile_override = profile_override
@@ -208,6 +239,266 @@ class PluginJobService:
         runtime.run_next()
         self._sync_manifest(job_id, runtime)
         return self._public_state(runtime, manifest)
+
+    def extract_spec_groups(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Preview or write a contained specification-group extraction DXF."""
+        raw_path = str(args.get("dxf_path") or "").strip()
+        if not raw_path:
+            raise StonebotProtocolError(
+                "DXF_PATH_REQUIRED",
+                "必须提供 dxf_path。",
+                allowed_actions=["stonebot_extract_spec_groups"],
+            )
+        dxf_path = Path(raw_path).expanduser()
+        if not dxf_path.exists():
+            raise StonebotProtocolError(
+                "DXF_NOT_FOUND",
+                f"DXF 文件不存在: {dxf_path}",
+                allowed_actions=["stonebot_extract_spec_groups"],
+            )
+        if dxf_path.suffix.casefold() != ".dxf":
+            raise StonebotProtocolError(
+                "INVALID_INPUT_FORMAT",
+                "当前只接受 DXF 输入。",
+                allowed_actions=["stonebot_extract_spec_groups"],
+            )
+        dxf_path = dxf_path.resolve()
+
+        strategy = str(
+            args.get("strategy") or "contained_spec_groups"
+        ).strip()
+        if strategy != "contained_spec_groups":
+            raise StonebotProtocolError(
+                "UNSUPPORTED_STRATEGY",
+                f"不支持的规格组提取策略: {strategy}",
+                details={"supported": ["contained_spec_groups"]},
+                allowed_actions=["stonebot_extract_spec_groups"],
+            )
+
+        spec_code = str(args.get("spec_code") or "").strip()
+        if not spec_code:
+            raise StonebotProtocolError(
+                "SPEC_CODE_REQUIRED",
+                "必须提供 spec_code，例如 BUH 或 LH+BUH。",
+                allowed_actions=["stonebot_extract_spec_groups"],
+            )
+        raw_materials = args.get("materials") or []
+        if isinstance(raw_materials, str):
+            materials = [
+                item.strip()
+                for item in raw_materials.split(",")
+                if item.strip()
+            ]
+        elif isinstance(raw_materials, list):
+            materials = [
+                str(item).strip()
+                for item in raw_materials
+                if str(item).strip()
+            ]
+        else:
+            raise StonebotProtocolError(
+                "INVALID_ARGUMENTS",
+                "materials 必须是字符串数组或逗号分隔字符串。",
+                allowed_actions=["stonebot_extract_spec_groups"],
+            )
+
+        try:
+            max_geometry = args.get("max_geometry_per_group")
+            config = ContainedSpecGroupConfig(
+                spec_code=spec_code,
+                materials=tuple(materials),
+                material_prefix=str(
+                    args.get("material_prefix") or "材料："
+                ),
+                material_y_tolerance=float(
+                    args.get("material_y_tolerance", 2.0)
+                ),
+                material_max_dx=float(
+                    args.get("material_max_dx", 2500.0)
+                ),
+                geometry_max_area=float(
+                    args.get("geometry_max_area", 5_000_000.0)
+                ),
+                min_geometry_per_group=int(
+                    args.get("min_geometry_per_group", 1)
+                ),
+                max_geometry_per_group=(
+                    int(max_geometry) if max_geometry is not None else None
+                ),
+            )
+        except (TypeError, ValueError) as exc:
+            raise StonebotProtocolError(
+                "INVALID_ARGUMENTS",
+                f"规格组提取参数无效: {exc}",
+                allowed_actions=["stonebot_extract_spec_groups"],
+            ) from exc
+        if config.min_geometry_per_group < 1:
+            raise StonebotProtocolError(
+                "INVALID_ARGUMENTS",
+                "min_geometry_per_group 必须大于等于 1。",
+                allowed_actions=["stonebot_extract_spec_groups"],
+            )
+        if (
+            config.max_geometry_per_group is not None
+            and config.max_geometry_per_group
+            < config.min_geometry_per_group
+        ):
+            raise StonebotProtocolError(
+                "INVALID_ARGUMENTS",
+                "max_geometry_per_group 不能小于 min_geometry_per_group。",
+                allowed_actions=["stonebot_extract_spec_groups"],
+            )
+
+        preview_only = bool(args.get("preview_only", True))
+        try:
+            extraction = extract_contained_spec_groups(
+                dxf_path,
+                config,
+                preview_only=preview_only,
+            )
+        except Exception as exc:  # noqa: BLE001 - extraction boundary
+            raise StonebotProtocolError(
+                "SPEC_GROUP_EXTRACTION_FAILED",
+                f"规格组提取失败: {exc}",
+                details={"dxf_path": str(dxf_path)},
+                allowed_actions=["stonebot_extract_spec_groups"],
+            ) from exc
+
+        if not extraction.groups:
+            raise StonebotProtocolError(
+                "NO_SPEC_GROUPS_FOUND",
+                "没有提取到匹配的规格组。",
+                details={
+                    "spec_code": spec_code,
+                    "materials": materials,
+                    "issues": [
+                        issue.to_dict()
+                        for issue in extraction.issues[:20]
+                    ],
+                },
+                allowed_actions=["stonebot_extract_spec_groups"],
+            )
+
+        material_counts: dict[str, int] = {}
+        for group in extraction.groups:
+            if group.material_code:
+                material_counts[group.material_code] = (
+                    material_counts.get(group.material_code, 0) + 1
+                )
+        panel_geometries = sum(
+            1
+            for group in extraction.groups
+            for member in group.members
+            if member.role == "panel"
+        )
+        groups_preview = [
+            {
+                "group_id": group.group_id,
+                "spec_code": group.spec_code,
+                "material_code": group.material_code,
+                "container_handle": group.container_handle,
+                "bounds": group.bounds,
+                "panel_count": group.properties.get("panel_count", 0),
+                "member_count": len(group.members),
+                "evidence_count": len(group.evidence),
+            }
+            for group in extraction.groups[:20]
+        ]
+        issues = [issue.to_dict() for issue in extraction.issues[:50]]
+        summary = {
+            "groups": len(extraction.groups),
+            "panel_geometries": panel_geometries,
+            "material_counts": material_counts,
+            "issue_count": len(extraction.issues),
+            "spec_code": extraction.spec_code,
+            "materials": list(extraction.materials),
+        }
+        response: dict[str, Any] = {
+            "ok": True,
+            "strategy": extraction.strategy_id,
+            "strategy_version": extraction.strategy_version,
+            "preview_only": preview_only,
+            "preview_digest": extraction.output_digest,
+            "approval_required": preview_only,
+            "summary": summary,
+            "groups_preview": groups_preview,
+            "issues": issues,
+            "next_actions": (
+                ["stonebot_extract_spec_groups"] if preview_only else []
+            ),
+        }
+        if preview_only:
+            return response
+
+        confirmed_digest = str(
+            args.get("confirmed_preview_digest") or ""
+        ).strip()
+        if not confirmed_digest:
+            raise StonebotProtocolError(
+                "PREVIEW_CONFIRMATION_REQUIRED",
+                "写入原位 DXF 前必须先展示预览并由用户确认；"
+                "请提供 confirmed_preview_digest。",
+                details={
+                    "preview_digest": extraction.output_digest,
+                    "preview_only": True,
+                },
+                allowed_actions=["stonebot_extract_spec_groups"],
+            )
+        if confirmed_digest != extraction.output_digest:
+            raise StonebotProtocolError(
+                "PREVIEW_DIGEST_MISMATCH",
+                "确认摘要与当前提取结果不一致，请重新预览后再确认。",
+                details={
+                    "expected_preview_digest": extraction.output_digest,
+                    "provided_preview_digest": confirmed_digest,
+                },
+                allowed_actions=["stonebot_extract_spec_groups"],
+            )
+        if extraction.issues:
+            raise StonebotProtocolError(
+                "SPEC_GROUP_EXTRACTION_HAS_ISSUES",
+                "提取存在未解决的结构问题，不能写出原位 DXF。",
+                details={"issues": issues},
+                allowed_actions=["stonebot_extract_spec_groups"],
+            )
+
+        output_path = str(args.get("output_path") or "").strip()
+        if not output_path:
+            raise StonebotProtocolError(
+                "OUTPUT_PATH_REQUIRED",
+                "确认后必须提供 output_path。",
+                details={"preview_digest": extraction.output_digest},
+                allowed_actions=["stonebot_extract_spec_groups"],
+            )
+        overwrite = bool(args.get("overwrite", False))
+        try:
+            report = write_spec_group_dxf(
+                dxf_path,
+                extraction,
+                output_path,
+                overwrite=overwrite,
+            )
+        except FileExistsError as exc:
+            raise StonebotProtocolError(
+                "OUTPUT_FILE_EXISTS",
+                f"输出文件已存在: {exc}",
+                details={"output_path": output_path},
+                allowed_actions=["stonebot_extract_spec_groups"],
+            ) from exc
+        except Exception as exc:  # noqa: BLE001 - DXF output boundary
+            raise StonebotProtocolError(
+                "SPEC_GROUP_DXF_WRITE_FAILED",
+                f"原位 DXF 写出或回读失败: {exc}",
+                details={"output_path": output_path},
+                allowed_actions=["stonebot_extract_spec_groups"],
+            ) from exc
+        return {
+            **response,
+            **report,
+            "preview_only": False,
+            "approval_required": False,
+            "next_actions": [],
+        }
 
     def configure_nesting(self, args: dict[str, Any]) -> dict[str, Any]:
         job_id = self._require_job_id(args)

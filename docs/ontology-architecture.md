@@ -203,7 +203,15 @@ uploaded
   重生成后保持稳定；
 - 已用 RIVA 源图验证两种配置：`LH+BUH` 得到 51 组 / 153 面板，
   `BUH` 得到 1107 组 / 3113 面板；
-- 尚待接入 `stonebot_extract_spec_groups`、预览确认门和原位 DXF 回读。
+- `stonebot_extract_spec_groups` 已接入 MCP：先返回预览摘要与
+  `preview_digest`，用户确认后凭摘要写出原坐标、AC1027、UTF-8、毫米单位
+  的原位 DXF，并完成实体/坐标/标签/单位回读；
+- 画像自动匹配在拓扑/结构指纹强命中且前两名分数接近时返回
+  `ambiguous_profile`，在创建任务前阻塞；RIVA 源图实测由 `citizen` 与
+  `countertop2` 近并列触发阻塞，而不是误入 `citizen`；
+- `stonebot_extract_spec_groups` 暴露于 `full` / `compact`，不暴露给弱模型
+  `minimal` 档；Codex/DSH/远程 minimal 的既有共享一致性门禁保持通过。
+- 尚待补充规格组提取的跨平台真实黄金用例和确认后回读报告归档。
 
 ## 10. 非目标
 

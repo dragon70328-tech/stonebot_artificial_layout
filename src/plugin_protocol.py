@@ -97,6 +97,71 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "stonebot_extract_spec_groups",
+        "description": (
+            "Extract specification groups from a DXF using a generic strategy. "
+            "Call with preview_only=true first and show the preview to the user; "
+            "only after explicit user confirmation call again with "
+            "preview_only=false, confirmed_preview_digest and output_path to "
+            "write the original-position DXF with readback verification."
+        ),
+        "inputSchema": _object_schema(
+            {
+                "dxf_path": {"type": "string", "minLength": 1},
+                "strategy": {
+                    "type": "string",
+                    "enum": ["contained_spec_groups"],
+                    "default": "contained_spec_groups",
+                },
+                "spec_code": {"type": "string", "minLength": 1},
+                "materials": {
+                    "type": "array",
+                    "items": {"type": "string", "minLength": 1},
+                    "default": [],
+                },
+                "material_prefix": {
+                    "type": "string",
+                    "default": "材料：",
+                },
+                "material_y_tolerance": {
+                    "type": "number",
+                    "minimum": 0,
+                    "default": 2,
+                },
+                "material_max_dx": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "default": 2500,
+                },
+                "geometry_max_area": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "default": 5000000,
+                },
+                "min_geometry_per_group": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "default": 1,
+                },
+                "max_geometry_per_group": {
+                    "type": "integer",
+                    "minimum": 1,
+                },
+                "preview_only": {"type": "boolean", "default": True},
+                "confirmed_preview_digest": {"type": "string"},
+                "output_path": {"type": "string"},
+                "overwrite": {"type": "boolean", "default": False},
+            },
+            ["dxf_path", "spec_code"],
+        ),
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        },
+    },
+    {
         "name": "stonebot_configure_nesting",
         "description": (
             "Set the sheet, process and optimizer parameters for this job. "

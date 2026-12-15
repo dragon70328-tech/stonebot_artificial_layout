@@ -291,6 +291,35 @@ def _fingerprint_keys(mapping: dict[str, Any] | None) -> set[str]:
 FINGERPRINT_MATCH_THRESHOLD = 60.0
 # 指纹命中层的固定偏移：确保"指纹命中"优先于"仅图层规则命中"。
 FINGERPRINT_TIER_BONUS = 100.0
+# 两个强指纹候选的分数差小于该值时，不自动选第一个，交由调用方阻塞。
+AMBIGUOUS_PROFILE_SCORE_MARGIN = 10.0
+
+
+class AmbiguousProfileError(RuntimeError):
+    """Raised when multiple validated profiles explain the drawing too closely."""
+
+    code = "ambiguous_profile"
+
+    def __init__(
+        self,
+        candidates: list[dict[str, Any]],
+        *,
+        margin: float = AMBIGUOUS_PROFILE_SCORE_MARGIN,
+    ) -> None:
+        self.candidates = candidates
+        self.margin = margin
+        names = ", ".join(
+            f"{item['profile']}({item['score']:.1f})"
+            for item in candidates
+        )
+        self.details = {
+            "code": self.code,
+            "candidates": candidates,
+            "score_margin": margin,
+        }
+        super().__init__(
+            f"ambiguous_profile: multiple profiles match too closely: {names}"
+        )
 
 
 def fingerprint_similarity(
@@ -407,6 +436,52 @@ def match_profile(
     """返回匹配度最高的画像；没有画像时返回 None。"""
     ranked = rank_profiles(fingerprint, profiles)
     return ranked[0] if ranked else None
+
+
+def ambiguous_profile_candidates(
+    fingerprint: dict[str, Any],
+    ranked: list[tuple[DrawingProfile, float]],
+    *,
+    margin: float = AMBIGUOUS_PROFILE_SCORE_MARGIN,
+) -> AmbiguousProfileError | None:
+    """Return an ambiguity error when two strong-fingerprint profiles are close."""
+    if len(ranked) < 2:
+        return None
+    (first_profile, first_score), (second_profile, second_score) = ranked[:2]
+    if first_score < 30.0:
+        return None
+    if not first_profile.fingerprint or not second_profile.fingerprint:
+        return None
+    first_similarity = fingerprint_similarity(
+        fingerprint,
+        first_profile.fingerprint,
+    )
+    second_similarity = fingerprint_similarity(
+        fingerprint,
+        second_profile.fingerprint,
+    )
+    if (
+        first_similarity < FINGERPRINT_MATCH_THRESHOLD
+        or second_similarity < FINGERPRINT_MATCH_THRESHOLD
+    ):
+        return None
+    if first_score - second_score > margin:
+        return None
+    return AmbiguousProfileError(
+        [
+            {
+                "profile": first_profile.name,
+                "score": round(first_score, 3),
+                "fingerprint_similarity": round(first_similarity, 3),
+            },
+            {
+                "profile": second_profile.name,
+                "score": round(second_score, 3),
+                "fingerprint_similarity": round(second_similarity, 3),
+            },
+        ],
+        margin=margin,
+    )
 
 
 def _distance(a: tuple[float, float], b: tuple[float, float]) -> float:

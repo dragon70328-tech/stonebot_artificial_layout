@@ -681,7 +681,12 @@ def extract_contained_spec_groups_from_doc(
         input_digest=input_digest,
     )
     digest_payload = extraction.digest(
-        exclude={"extraction_id", "output_digest", "created_at"}
+        exclude={
+            "extraction_id",
+            "output_digest",
+            "created_at",
+            "preview_only",
+        }
     )
     extraction.extraction_id = f"ext-{digest_payload[:16]}"
     extraction.output_digest = digest_payload

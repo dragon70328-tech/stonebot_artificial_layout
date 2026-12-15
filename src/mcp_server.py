@@ -180,6 +180,9 @@ class MCPServer:
             )
         handlers = {
             "stonebot_analyze_drawing": self.service.analyze_drawing,
+            "stonebot_extract_spec_groups": (
+                self.service.extract_spec_groups
+            ),
             "stonebot_configure_nesting": self.service.configure_nesting,
             "stonebot_list_drawing_issues": self.service.list_drawing_issues,
             "stonebot_list_correction_targets": (
