@@ -18,9 +18,8 @@ import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 from urllib.parse import quote
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
@@ -31,7 +30,6 @@ from fastapi.responses import (
     StreamingResponse,
 )
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, model_validator
 
 from src.admin_audit import append_admin_audit, audit_log_path, list_admin_audit
 from src.admin_ops import (
@@ -42,6 +40,25 @@ from src.admin_ops import (
 from src.agent_loop import AgentLoopResult
 from src.agent_runtime import AgentRuntime
 from src.agent_contract import TOOL_DEFINITIONS, TOOL_PROFILES
+from src.api_auth import (
+    TenantAuth,
+    _ensure_tenant_match,
+    _normalize_credential,
+    _require_role,
+    get_authenticated_tenant,
+    load_tenant_api_keys,
+)
+from src.api_models import (
+    AdminOperationRequest,
+    ConfirmationRequest,
+    ConversationCreateRequest,
+    ConversationMessageRequest,
+    CorrectionRequest,
+    JobCreateRequest,
+    ModelRollbackRequest,
+    ReviewRequest,
+    TextureGenerationRequest,
+)
 from src.artifact_store import content_digest
 from src.constraints import PROFILE_MIN_SHEETS, PROFILES
 from src.correction_contracts import CorrectionPlan
@@ -61,7 +78,6 @@ from src.mcp_executor import RemoteToolExecutor
 from src.mcp_sessions import RemoteMCPSessionStore
 from src.recognition_contracts import FeedbackScope
 from src.nesting_contracts import (
-    OversizeMode,
     ProcessPolicy,
     SheetSpec,
 )
@@ -128,117 +144,6 @@ if not logging.getLogger().handlers:
         level=os.environ.get("STONEBOT_LOG_LEVEL", "INFO"),
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
-
-
-class JobCreateRequest(BaseModel):
-    dxf_path: str
-    tenant_id: str = "default"
-
-    # 兼容旧接口：width/height 表示标称大板尺寸。
-    width_mm: float = Field(gt=0)
-    height_mm: float = Field(gt=0)
-    thickness_mm: float = Field(default=20.0, gt=0)
-
-    # 新排板契约字段；未提供时可利用尺寸默认等于标称尺寸。
-    usable_width_mm: float | None = Field(default=None, gt=0)
-    usable_height_mm: float | None = Field(default=None, gt=0)
-    oversize_enabled: bool = False
-    oversize_mode: OversizeMode = OversizeMode.TOTAL
-    oversize_width_mm: float = Field(default=0.0, ge=0)
-    oversize_height_mm: float = Field(default=0.0, ge=0)
-    kerf_mm: float = Field(default=0.0, ge=0)
-    rotation_degrees: list[float] | None = None
-    allow_shared_edge: bool = True
-
-    unit: Literal["metric", "imperial"] = "metric"
-    profile: str | None = None
-    process: Literal["bridge", "waterjet", "laser"] | None = None
-    provider: Literal["queue", "llm"] = "queue"
-    trials: int = 1
-    seed: int = 0
-    budget: float = 0.0
-    quick: bool = True
-    pairing: bool = False
-    beam: bool = True
-    beam_width: int | None = Field(default=None, ge=1)
-    compress: bool = True
-    rect_fast: bool = True
-    low_fill_rework: bool = False
-    low_fill_threshold: float = Field(default=0.6, gt=0, le=1)
-    candidate_mode: Literal["bbox", "nfp_lite"] = "bbox"
-    skip_unnumbered: bool = True
-    project_id: str | None = None
-
-    # 模板布局复用与冷启动都是显式选择，默认只用算法 + 现有配置。
-    use_template: bool = False
-    cold_start: bool = False
-
-    @model_validator(mode="after")
-    def validate_process_parameters(self) -> "JobCreateRequest":
-        if self.process == "bridge" and self.kerf_mm <= 0:
-            raise ValueError("bridge process requires kerf_mm > 0")
-        if self.low_fill_rework and self.process not in {"waterjet", "laser"}:
-            raise ValueError(
-                "low_fill_rework requires process=waterjet or process=laser"
-            )
-        if (
-            self.candidate_mode != "bbox"
-            and self.process not in {"waterjet", "laser"}
-        ):
-            raise ValueError(
-                "candidate_mode=nfp_lite requires process=waterjet or laser"
-            )
-        if self.low_fill_rework and self.pairing:
-            raise ValueError(
-                "low_fill_rework cannot be combined with pairing"
-            )
-        return self
-
-
-class ConfirmationRequest(BaseModel):
-    decision: str
-    feedback_scope: FeedbackScope = FeedbackScope.PROJECT
-    output_directory: str | None = None
-    overwrite: bool = False
-
-
-class ReviewRequest(BaseModel):
-    max_reductions: int = 1
-
-
-class CorrectionRequest(BaseModel):
-    instruction: str = Field(min_length=1)
-    target_ids: list[str] = Field(default_factory=list)
-    operations: list[dict[str, Any]] | None = None
-    feedback_scope: FeedbackScope = FeedbackScope.PROJECT
-
-
-class TextureGenerationRequest(BaseModel):
-    pattern_manifest_path: str = Field(min_length=1)
-    image_reference_mode: Literal["absolute", "relative"] = "absolute"
-    archive: bool = True
-
-
-class AdminOperationRequest(BaseModel):
-    tenant_id: str | None = None
-    dry_run: bool = True
-    activate: bool = True
-    apply_retention: bool = False
-    force: bool = False
-
-
-class ModelRollbackRequest(BaseModel):
-    version: str = Field(min_length=1)
-
-class ConversationCreateRequest(BaseModel):
-    tenant_id: str = "default"
-
-
-class ConversationMessageRequest(BaseModel):
-    role: Literal["user", "assistant"] = "user"
-    content: str
-    attachments: list[dict[str, Any]] | None = None
-    parameters: dict[str, Any] | None = None
 
 
 class JobStateError(RuntimeError):
@@ -327,78 +232,6 @@ def _safe_download_name(filename: str) -> str:
     return safe_name or "artifact"
 
 
-def load_tenant_api_keys() -> dict[str, Any]:
-    raw = os.environ.get("STONEBOT_TENANT_API_KEYS")
-    if raw:
-        try:
-            return json.loads(raw)
-        except json.JSONDecodeError:
-            return {}
-    single_key = os.environ.get("STONEBOT_API_KEY")
-    if single_key:
-        return {"default": single_key}
-    return {}
-
-
-@dataclass
-class TenantAuth:
-    tenant_id: str
-    roles: set[str] = field(default_factory=set)
-
-    def has_role(self, role: str) -> bool:
-        return "admin" in self.roles or role in self.roles
-
-
-def _normalize_credential(value: Any) -> dict[str, Any] | None:
-    if isinstance(value, str):
-        return {
-            "key": value,
-            "expires_at": None,
-            "roles": ["admin"],
-        }
-    if isinstance(value, dict) and isinstance(value.get("key"), str):
-        return {
-            "key": value["key"],
-            "expires_at": value.get("expires_at"),
-            "roles": list(value.get("roles") or []),
-        }
-    return None
-
-
-def get_authenticated_tenant(
-    x_api_key: str = Header(default=""),
-    x_tenant_id: str = Header(default="default"),
-) -> TenantAuth:
-    keys = load_tenant_api_keys()
-    tenant_id = x_tenant_id.strip() or "default"
-    if not keys:
-        return TenantAuth(tenant_id=tenant_id, roles={"admin"})
-    credential = _normalize_credential(keys.get(tenant_id))
-    if credential is None:
-        raise HTTPException(status_code=401, detail="invalid tenant credentials")
-    if (
-        credential["expires_at"] is not None
-        and time.time() > float(credential["expires_at"])
-    ):
-        raise HTTPException(status_code=401, detail="tenant credential expired")
-    if not x_api_key or credential["key"] != x_api_key:
-        raise HTTPException(status_code=401, detail="invalid tenant credentials")
-    return TenantAuth(
-        tenant_id=tenant_id,
-        roles=set(credential["roles"]),
-    )
-
-
-def _ensure_tenant_match(auth: TenantAuth, target_tenant: str) -> None:
-    if not load_tenant_api_keys():
-        return
-    if auth.tenant_id != target_tenant:
-        raise HTTPException(
-            status_code=403,
-            detail="tenant mismatch",
-        )
-
-
 def _latest_attachment_path(conversation) -> str | None:
     """Return the newest local DXF path attached to a conversation."""
     for message in reversed(conversation.messages):
@@ -439,16 +272,6 @@ def _resolve_conversation_job(conversation, intent: dict[str, Any],
     job_id = str(job_id)
     _require_job_tenant(job_id, auth)
     return job_id
-
-
-def _require_role(auth: TenantAuth, role: str) -> None:
-    if not load_tenant_api_keys():
-        return
-    if not auth.has_role(role):
-        raise HTTPException(
-            status_code=403,
-            detail=f"missing required role: {role}",
-        )
 
 
 class JobManager:

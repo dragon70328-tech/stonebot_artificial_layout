@@ -827,7 +827,7 @@ def test_auth_requires_valid_tenant_key(tmp_path, monkeypatch):
         lambda context: _ok_handlers(),
     )
     monkeypatch.setattr(
-        "src.http_api.load_tenant_api_keys",
+        "src.api_auth.load_tenant_api_keys",
         lambda: {"tenant-a": "secret-a"},
     )
     manager = SyncJobManager(tmp_path)
@@ -857,7 +857,7 @@ def test_auth_rejects_tenant_mismatch(tmp_path, monkeypatch):
         lambda context: _ok_handlers(),
     )
     monkeypatch.setattr(
-        "src.http_api.load_tenant_api_keys",
+        "src.api_auth.load_tenant_api_keys",
         lambda: {"tenant-a": "secret-a"},
     )
     manager = SyncJobManager(tmp_path)
@@ -882,7 +882,7 @@ def test_auth_rejects_expired_tenant_key(tmp_path, monkeypatch):
         lambda context: _ok_handlers(),
     )
     monkeypatch.setattr(
-        "src.http_api.load_tenant_api_keys",
+        "src.api_auth.load_tenant_api_keys",
         lambda: {
             "tenant-a": {
                 "key": "secret-a",
@@ -913,7 +913,7 @@ def test_auth_requires_operator_role(tmp_path, monkeypatch):
         lambda context: _ok_handlers(),
     )
     monkeypatch.setattr(
-        "src.http_api.load_tenant_api_keys",
+        "src.api_auth.load_tenant_api_keys",
         lambda: {
             "tenant-a": {
                 "key": "secret-a",
@@ -964,7 +964,7 @@ def test_admin_recognition_model_page_and_status(tmp_path, monkeypatch):
     manager=SyncJobManager(tmp_path)
     monkeypatch.setattr('src.http_api.manager',manager)
     monkeypatch.setattr(
-        'src.http_api.load_tenant_api_keys',
+        'src.api_auth.load_tenant_api_keys',
         lambda:{'admin-tenant':'admin-secret'},
     )
     client=TestClient(app)
@@ -989,7 +989,7 @@ def test_admin_recognition_model_page_and_status(tmp_path, monkeypatch):
 def test_admin_recognition_audit_endpoints(tmp_path, monkeypatch):
     manager=SyncJobManager(tmp_path)
     monkeypatch.setattr('src.http_api.manager',manager)
-    monkeypatch.setattr('src.http_api.load_tenant_api_keys',lambda:{'admin-tenant':'admin-secret'})
+    monkeypatch.setattr('src.api_auth.load_tenant_api_keys',lambda:{'admin-tenant':'admin-secret'})
     client=TestClient(app)
     headers={'X-API-Key':'admin-secret','X-Tenant-ID':'admin-tenant'}
     dry_run=client.post('/admin/recognition-model/operations',headers=headers,json={'dry_run':True})

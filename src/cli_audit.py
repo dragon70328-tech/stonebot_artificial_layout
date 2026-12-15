@@ -28,11 +28,10 @@ from src.contracts import (
     RecheckSummary,
     ReviewState,
 )
+from src.drawing_audit import audit_drawing, write_audit_dxf
 from src.drawing_profile import (
-    audit_drawing,
     collect_column_materials,
     read_dxf_with_profile,
-    write_audit_dxf,
 )
 from src.dxf_writer import write_numbered_parts_dxf
 from src.numbering import assign_numbers

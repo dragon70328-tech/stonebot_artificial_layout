@@ -23,10 +23,12 @@ from src.drawing_corrections import apply_correction_plan
 from src.drawing_profile import (
     DrawingProfile,
     analyze_drawing,
+    read_dxf_with_profile,
+)
+from src.drawing_audit import (
     audit_drawing,
     curve_fidelity_issues,
     machine_readiness_drawing_issues,
-    read_dxf_with_profile,
 )
 from src.dxf_reader import extract_closed_entity_candidates, read_dxf
 from src.dxf_writer import write_nested_dxf, write_numbered_parts_dxf

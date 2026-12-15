@@ -1,21 +1,24 @@
 # 大文件拆分计划
 
-> 最后更新: 2026-09-23
+> 最后更新: 2026-12-15
 
 `docs/saas-architecture-goal.md` 明确要求“避免继续把功能堆进 `main.py` 单点”。
 本文件记录超大模块的拆分计划、已完成步骤和安全规则，任何拆分都必须按第 3 节
 的流程验证。
 
-## 1. 现状（2026-09-23）
+## 1. 现状（2026-12-15）
 
 | 文件 | 拆分前 | 目前 | 状态 |
 |---|---:|---:|---|
-| `main.py` | 1445 行 / 57 KB | 1152 行 / 45 KB | 审图 CLI 已抽出 |
-| `src/list_nesting.py` | 2872 行 / 96 KB | 2524 行 / 83 KB | 解析层已抽出 |
-| `src/drawing_profile.py` | 2647 行 / 92 KB | 未动 | 待拆 |
-| `src/http_api.py` | 1676 行 / 56 KB | 未动 | 待拆 |
-| `src/postprocess.py` | 1202 行 / 45 KB | 未动 | 观察 |
-| `src/nesting.py` | 863 行 / 34 KB | 未动 | 观察 |
+| `main.py` | 1445 行 / 57 KB | 1980 行 / 84 KB | 审图 CLI 已抽出，排板主流程仍集中 |
+| `src/list_nesting.py` | 2872 行 / 96 KB | 2549 行 / 84 KB | 解析层已抽出 |
+| `src/drawing_profile.py` | 2647 行 / 92 KB | 2429 行 / 91 KB | 审图已拆到 `drawing_audit.py` |
+| `src/drawing_audit.py` | — | 1054 行 / 38 KB | 已抽出 |
+| `src/http_api.py` | 1676 行 / 56 KB | 2574 行 / 87 KB | 请求模型与认证已拆出 |
+| `src/api_models.py` | — | 126 行 / 4 KB | 已抽出 |
+| `src/api_auth.py` | — | 97 行 / 3 KB | 已抽出 |
+| `src/postprocess.py` | 1202 行 / 45 KB | 1204 行 / 46 KB | 观察 |
+| `src/nesting.py` | 863 行 / 34 KB | 1555 行 / 66 KB | 观察 |
 
 已完成的拆分：
 
@@ -26,31 +29,41 @@
 - `src/list_parsing.py`：`.xlsx` / `.pdf` 解析与 `ListItem`。
   `list_nesting` 继续再导出 `ListItem` / `parse_list_file` / `parse_pdf` /
   `parse_xlsx`，旧导入路径不受影响。
+- `src/drawing_audit.py`：从 `drawing_profile.py` 抽出审图问题检测、审图 JSON
+  与问题标记 DXF 输出。`drawing_profile` 通过模块级 `__getattr__` 惰性再导出
+  旧名字，内部调用方改用 `src.drawing_audit`；直接先导入 `drawing_audit` 也不会
+  形成循环导入。
+- `src/api_models.py`：9 个 Pydantic 请求模型从 `http_api.py` 抽出，`http_api`
+  保留同名再导出。
+- `src/api_auth.py`：租户 API key 解析、`TenantAuth`、角色校验与租户匹配校验
+  从 `http_api.py` 抽出；认证相关测试打桩点同步迁移到 `src.api_auth`。
 
 ## 2. 后续拆分步骤
 
 按“收益 / 风险”从高到低排列，每一步独立提交、独立验证。
 
-### 步骤 1：`drawing_profile.py` 抽出审图（推荐下一步）
+### 步骤 1（已完成，2026-12-15）：`drawing_profile.py` 抽出审图
 
-- 目标：把 `_add_*_issues`、`_issue_matches_rule`、`_apply_audit_ignore_rules`、
-  `audit_drawing`、`write_audit_json`、`write_audit_dxf`（约 1767-2647 行）
-  移到 `src/drawing_audit.py`。
-- 依赖方向：`drawing_audit` 依赖 `drawing_profile` 的画像模型与几何提取
-  helper，因此保留 `drawing_profile` 对外的 `audit_drawing` 再导出。
-- 风险：审图 helper 与提取 helper 有交叉引用（`_entity_is_closed`、
-  `_text_box_polygon`、`_polygons_from_line_entities`），必须显式 import，
-  不要复制实现。
+- 已完成：`_add_*_issues`、`_issue_matches_rule`、`_apply_audit_ignore_rules`、
+  `audit_drawing`、`write_audit_json`、`write_audit_dxf`、曲线保真和机床就绪
+  检查均已迁入 `src/drawing_audit.py`。
+- 依赖方向：`drawing_audit` 依赖 `drawing_profile` 的画像模型与提取 helper；
+  `drawing_profile` 通过 `__getattr__` 惰性再导出旧名字，兼容既有导入。
+- 回归：`tests/test_drawing_audit_module.py` 锁定双模块同一函数对象与“先导入
+  `drawing_audit` 再导入 `drawing_profile`”的无循环导入路径。
 
-### 步骤 2：`http_api.py` 抽出请求模型与认证
+### 步骤 2（已完成，2026-12-15）：`http_api.py` 抽出请求模型与认证
 
-- 目标：`JobCreateRequest` 等 Pydantic 请求模型 → `src/api_models.py`；
-  `TenantAuth`、`get_authenticated_tenant`、`_require_role` 等 → `src/api_auth.py`。
-- 好处：认证与路由解耦，便于单独测越权与过期凭据。
-- 注意：`JobCreateRequest` 是多处 API 与测试的引用点，需要在新模块定义并
-  在原模块再导出，避免外部破坏。
+- 已完成：`JobCreateRequest` 等 9 个请求模型迁入 `src/api_models.py`；
+  `TenantAuth`、`load_tenant_api_keys`、`get_authenticated_tenant`、
+  `_ensure_tenant_match`、`_normalize_credential`、`_require_role` 迁入
+  `src/api_auth.py`。
+- 兼容：`src/http_api.py` 保留全部旧名字的再导出；`JobManager`、路由和
+  `JobStateError` 仍留在原模块。
+- 测试：`tests/test_api_modules.py` 锁定再导出身份与导入顺序；
+  `tests/test_http_api.py` 的认证打桩点改为 `src.api_auth.load_tenant_api_keys`。
 
-### 步骤 3：`http_api.py` 抽出 `JobManager`
+### 步骤 3（推荐下一步）：`http_api.py` 抽出 `JobManager`
 
 - 目标：`JobManager`（约 353-913 行）→ `src/job_manager.py`。
 - 依赖：`AgentRuntime`、`TenantStore`、`JobRepository`、`TaskQueue`、

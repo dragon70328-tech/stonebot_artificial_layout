@@ -30,10 +30,10 @@ import ezdxf
 
 from src.cli_audit import file_sha256
 from src.cli_paths import PROJECT_ROOT
+from src.drawing_audit import audit_drawing
 from src.drawing_profile import (
     DrawingProfile,
     analyze_drawing,
-    audit_drawing,
     read_dxf_with_profile,
 )
 from src.dxf_reader import _linetype_name, iter_expanded_entities
