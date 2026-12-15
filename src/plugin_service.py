@@ -470,6 +470,17 @@ class PluginJobService:
                 details={"preview_digest": extraction.output_digest},
                 allowed_actions=["stonebot_extract_spec_groups"],
             )
+        report_path = str(args.get("report_path") or "").strip()
+        if report_path:
+            resolved_output = Path(output_path).expanduser().resolve()
+            resolved_report = Path(report_path).expanduser().resolve()
+            if resolved_report in {dxf_path, resolved_output}:
+                raise StonebotProtocolError(
+                    "INVALID_REPORT_PATH",
+                    "report_path 不能与源 DXF 或输出 DXF 相同。",
+                    details={"report_path": report_path},
+                    allowed_actions=["stonebot_extract_spec_groups"],
+                )
         overwrite = bool(args.get("overwrite", False))
         try:
             report = write_spec_group_dxf(
@@ -492,13 +503,58 @@ class PluginJobService:
                 details={"output_path": output_path},
                 allowed_actions=["stonebot_extract_spec_groups"],
             ) from exc
-        return {
+        result = {
             **response,
             **report,
             "preview_only": False,
             "approval_required": False,
             "next_actions": [],
         }
+        if report_path:
+            audit_payload = {
+                "schema_version": SCHEMA_VERSION,
+                "extraction_id": extraction.extraction_id,
+                "strategy": extraction.strategy_id,
+                "strategy_version": extraction.strategy_version,
+                "spec_code": extraction.spec_code,
+                "materials": list(extraction.materials),
+                "input_digest": extraction.input_digest,
+                "preview_digest": extraction.output_digest,
+                "confirmed_preview_digest": confirmed_digest,
+                "summary": summary,
+                "groups_preview": groups_preview,
+                "issues": issues,
+                "readback": report,
+                "approval": {
+                    "preview_shown": True,
+                    "confirmed": True,
+                },
+                "confirmed_at": _utc_now(),
+            }
+            try:
+                target = Path(report_path).expanduser().resolve()
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(
+                    json.dumps(
+                        audit_payload,
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+            except OSError as exc:
+                raise StonebotProtocolError(
+                    "SPEC_GROUP_REPORT_WRITE_FAILED",
+                    f"回读报告写入失败（DXF 已写出）: {exc}",
+                    details={"output_path": str(report["output"])},
+                    allowed_actions=["stonebot_extract_spec_groups"],
+                ) from exc
+            result["report_path"] = str(target)
+            result["report_sha256"] = hashlib.sha256(
+                target.read_bytes()
+            ).hexdigest()
+        return result
 
     def configure_nesting(self, args: dict[str, Any]) -> dict[str, Any]:
         job_id = self._require_job_id(args)

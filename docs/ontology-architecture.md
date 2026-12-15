@@ -211,7 +211,11 @@ uploaded
   `countertop2` 近并列触发阻塞，而不是误入 `citizen`；
 - `stonebot_extract_spec_groups` 暴露于 `full` / `compact`，不暴露给弱模型
   `minimal` 档；Codex/DSH/远程 minimal 的既有共享一致性门禁保持通过。
-- 尚待补充规格组提取的跨平台真实黄金用例和确认后回读报告归档。
+- 远程 MCP 将 `dxf_path` 映射到租户输入 URI、将 `output_path` / `report_path`
+  限制到租户受控输出目录；本地 full 与远程 full 共享同一预览摘要与回读逻辑；
+- 提供可选 `report_path`：仅当用户显式要求时写出确认后的回读 JSON 报告，
+  默认仍只交付原位 DXF。
+- 尚待补充 RIVA 真实图纸的跨平台黄金输出（不把私有图纸放入 Git）。
 
 ## 10. 非目标
 

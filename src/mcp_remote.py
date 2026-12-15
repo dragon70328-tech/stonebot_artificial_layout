@@ -17,7 +17,7 @@ _INPUT_PATH_KEYS = {
     "pattern_manifest_path",
 }
 _OUTPUT_DIRECTORY_KEYS = {"output_directory"}
-_OUTPUT_FILE_KEYS = {"destination"}
+_OUTPUT_FILE_KEYS = {"destination", "output_path", "report_path"}
 _TENANT_SCOPED_METHODS = {
     "accept_profile_patch",
     "analyze_drawing",

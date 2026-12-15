@@ -30,6 +30,9 @@ class FakePluginService:
     def export_word_report(self, args):
         return {"ok": True, "received": args}
 
+    def extract_spec_groups(self, args):
+        return {"ok": True, "received": args}
+
 
 def _scope(tmp_path: Path, tenants=None):
     tenant_root = tmp_path / "tenants" / "acme"
@@ -102,6 +105,37 @@ def test_remote_scope_rejects_output_outside_controlled_root(tmp_path):
             {
                 "job_id": "job-acme",
                 "output_directory": str(tmp_path / "outside"),
+            }
+        )
+
+
+def test_remote_scope_binds_spec_group_output_path(tmp_path):
+    scope = _scope(tmp_path)
+    source = scope.tenant_root / "mcp_inputs" / "source.dxf"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"DXF")
+
+    result = scope.extract_spec_groups(
+        {
+            "dxf_path": scope.remote_input_uri(source),
+            "output_path": "selected/groups.dxf",
+            "report_path": "selected/groups.json",
+        }
+    )
+
+    assert result["received"]["dxf_path"] == scope.remote_input_uri(source)
+    assert result["received"]["output_path"] == (
+        "stonebot://remote-artifacts/selected/groups.dxf"
+    )
+    assert result["received"]["report_path"] == (
+        "stonebot://remote-artifacts/selected/groups.json"
+    )
+
+    with pytest.raises(StonebotProtocolError, match="受控输出目录"):
+        scope.extract_spec_groups(
+            {
+                "dxf_path": scope.remote_input_uri(source),
+                "output_path": str(tmp_path / "outside.dxf"),
             }
         )
 

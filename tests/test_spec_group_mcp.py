@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 
 import ezdxf
@@ -99,6 +100,7 @@ def test_spec_group_confirmed_write_reads_back_and_preserves_source(tmp_path):
     source = tmp_path / "riva_like.dxf"
     source_digest = _build_spec_group_dxf(source)
     output = tmp_path / "selected" / "riva_spec_groups.dxf"
+    report_path = tmp_path / "selected" / "riva_spec_groups_readback.json"
     service = PluginJobService(tmp_path / "data")
 
     preview = service.extract_spec_groups(_preview_args(source))
@@ -108,6 +110,7 @@ def test_spec_group_confirmed_write_reads_back_and_preserves_source(tmp_path):
             "preview_only": False,
             "confirmed_preview_digest": preview["preview_digest"],
             "output_path": str(output),
+            "report_path": str(report_path),
         }
     )
 
@@ -119,7 +122,16 @@ def test_spec_group_confirmed_write_reads_back_and_preserves_source(tmp_path):
     assert result["dxf_version"] == "AC1027"
     assert result["units"] == 4
     assert output.is_file()
+    assert result["report_path"] == str(report_path.resolve())
+    assert result["report_sha256"]
     assert hashlib.sha256(source.read_bytes()).hexdigest() == source_digest
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["preview_digest"] == preview["preview_digest"]
+    assert report["readback"]["readback_verified"] is True
+    assert report["approval"] == {
+        "preview_shown": True,
+        "confirmed": True,
+    }
 
     readback = ezdxf.readfile(str(output), encoding="utf-8")
     entities = list(readback.modelspace())

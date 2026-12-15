@@ -49,10 +49,14 @@ def _headers(tenant: str = "alpha", profile: str = "minimal") -> dict[str, str]:
     }
 
 
-def _initialize(client: TestClient, tenant: str = "alpha") -> str:
+def _initialize(
+    client: TestClient,
+    tenant: str = "alpha",
+    profile: str = "minimal",
+) -> str:
     response = client.post(
         "/mcp",
-        headers=_headers(tenant),
+        headers=_headers(tenant, profile),
         json={
             "jsonrpc": "2.0",
             "id": 1,
@@ -72,11 +76,12 @@ def _mcp_call(
     name: str,
     arguments: dict,
     tenant: str = "alpha",
+    profile: str = "minimal",
 ) -> dict:
     response = client.post(
         "/mcp",
         headers={
-            **_headers(tenant),
+            **_headers(tenant, profile),
             "Mcp-Session-Id": session_id,
         },
         json={
@@ -414,6 +419,85 @@ def test_remote_mcp_input_upload_returns_tenant_uri(remote_client, tmp_path):
     payload = response.json()
     assert payload["file_uri"].startswith("stonebot://remote-input/")
     assert "dxf_path" not in payload
+
+
+def test_spec_group_preview_and_artifact_are_shared_over_remote_mcp(
+    remote_client, tmp_path
+):
+    source = tmp_path / "spec_groups.dxf"
+    doc = ezdxf.new("R2010")
+    msp = doc.modelspace()
+    msp.add_lwpolyline(
+        [(0, 0), (3000, 0), (3000, 2000), (0, 2000)],
+        close=True,
+    )
+    msp.add_lwpolyline(
+        [(100, 500), (500, 500), (500, 800), (100, 800)],
+        close=True,
+    )
+    msp.add_lwpolyline(
+        [(600, 500), (1000, 500), (1000, 800), (600, 800)],
+        close=True,
+    )
+    msp.add_text("LH+BUH", dxfattribs={"insert": (100, 100)})
+    msp.add_text("材料：ST-1", dxfattribs={"insert": (120, 100)})
+    doc.saveas(source)
+
+    uploaded = remote_client.post(
+        "/mcp/inputs/spec_groups.dxf",
+        headers=_headers(profile="full"),
+        content=source.read_bytes(),
+    )
+    assert uploaded.status_code == 201
+    dxf_uri = uploaded.json()["file_uri"]
+    session_id = _initialize(remote_client, profile="full")
+    preview_args = {
+        "dxf_path": dxf_uri,
+        "spec_code": "LH+BUH",
+        "materials": ["ST-1"],
+        "min_geometry_per_group": 2,
+        "preview_only": True,
+    }
+
+    preview = _mcp_call(
+        remote_client,
+        session_id,
+        50,
+        "stonebot_extract_spec_groups",
+        preview_args,
+        profile="full",
+    )
+    assert preview["summary"]["groups"] == 1
+    assert preview["summary"]["panel_geometries"] == 2
+    assert preview["preview_digest"]
+
+    written = _mcp_call(
+        remote_client,
+        session_id,
+        51,
+        "stonebot_extract_spec_groups",
+        {
+            **preview_args,
+            "preview_only": False,
+            "confirmed_preview_digest": preview["preview_digest"],
+            "output_path": "stonebot://remote-artifacts/selected/groups.dxf",
+        },
+        profile="full",
+    )
+    assert written["readback_verified"] is True
+    assert written["output"] == (
+        "stonebot://remote-artifacts/selected/groups.dxf"
+    )
+    output_file = (
+        tmp_path
+        / "api-jobs"
+        / "tenants"
+        / "alpha"
+        / "mcp_outputs"
+        / "selected"
+        / "groups.dxf"
+    )
+    assert output_file.is_file()
 
 
 def test_remote_mcp_cancel_notification_targets_running_call(

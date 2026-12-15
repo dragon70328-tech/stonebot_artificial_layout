@@ -150,6 +150,13 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "preview_only": {"type": "boolean", "default": True},
                 "confirmed_preview_digest": {"type": "string"},
                 "output_path": {"type": "string"},
+                "report_path": {
+                    "type": "string",
+                    "description": (
+                        "Optional JSON readback report path. "
+                        "No report is written unless this is provided."
+                    ),
+                },
                 "overwrite": {"type": "boolean", "default": False},
             },
             ["dxf_path", "spec_code"],
