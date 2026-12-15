@@ -31,13 +31,18 @@ from datetime import datetime
 from pathlib import Path
 
 import ezdxf
-from shapely.geometry import Point, Polygon
+from shapely.geometry import Point
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from src.dxf_writer import write_numbered_parts_dxf  # noqa: E402
+from src.extraction_strategies import (  # noqa: E402
+    closed_polygons_by_handle,
+    find_anchor_polygon,
+    grow_adjacent_cell,
+)
 from src.numbering import assign_numbers  # noqa: E402
 from src.spec_list import (  # noqa: E402
     build_spec_list,
@@ -52,113 +57,13 @@ CELL_GAP = 350.0              # 同格零件的最大缝隙 mm
 OVERLAP_RATIO = 0.5           # 同行/同列的跨度重叠比
 
 
-def _closed_polygons(doc) -> dict[str, Polygon]:
-    """收集可作为零件的闭合图形（外轮廓用面积上限排除）。"""
-    polygons: dict[str, Polygon] = {}
-    for entity in doc.modelspace():
-        handle = str(getattr(entity.dxf, "handle", "") or "")
-        if not handle:
-            continue
-        dtype = entity.dxftype()
-        if dtype in ("LWPOLYLINE", "POLYLINE"):
-            if dtype == "LWPOLYLINE":
-                points = [(float(p[0]), float(p[1])) for p in entity.get_points()]
-                closed = bool(entity.closed)
-            else:
-                points = [(float(v.dxf.location.x), float(v.dxf.location.y))
-                          for v in entity.vertices]
-                closed = bool(getattr(entity, "is_closed", False))
-            if len(points) < 3:
-                continue
-            if points[0] == points[-1]:
-                points = points[:-1]
-            elif not closed:
-                continue
-            polygon = Polygon(points)
-        elif dtype == "CIRCLE":
-            cx, cy, r = entity.dxf.center.x, entity.dxf.center.y, entity.dxf.radius
-            from math import cos, pi, sin
-
-            points = [(cx + r * cos(a), cy + r * sin(a))
-                      for a in [i * 2 * pi / 64 for i in range(64)]]
-            polygon = Polygon(points)
-        else:
-            continue
-        if not polygon.is_valid:
-            polygon = polygon.buffer(0)
-        if polygon.is_empty or polygon.geom_type != "Polygon":
-            continue
-        if polygon.area <= 0.01 or polygon.area > MAX_PART_AREA:
-            continue
-        polygons[handle] = polygon
-    return polygons
-
-
-def _overlap_ratio(a0: float, a1: float, b0: float, b1: float) -> float:
-    intersection = min(a1, b1) - max(a0, b0)
-    if intersection <= 0:
-        return 0.0
-    span = min(a1 - a0, b1 - b0)
-    return intersection / span if span > 0 else 0.0
-
-
-def _anchor(
-    point: Point,
-    polygons: dict[str, Polygon],
-) -> tuple[str, Polygon] | None:
-    candidates = []
-    for handle, polygon in polygons.items():
-        min_x, min_y, max_x, max_y = polygon.bounds
-        if not (min_x - 1.0 <= point.x <= max_x + 1.0):
-            continue
-        gap = min_y - point.y
-        if 0.0 <= gap <= ANCHOR_GAP_MAX:
-            candidates.append((gap, round(polygon.area, 3), handle, polygon))
-    if not candidates:
-        return None
-    best_gap = min(candidate[0] for candidate in candidates)
-    nearest = [
-        candidate for candidate in candidates
-        if candidate[0] <= best_gap + ANCHOR_TOL
-    ]
-    # 同一缝隙上有多个零件时，取面积最大的那个作为锚点（通常是大板）
-    _gap, _area, handle, polygon = max(nearest, key=lambda item: item[1])
-    return handle, polygon
-
-
-def _cell(
-    anchor_handle: str,
-    polygons: dict[str, Polygon],
-) -> list[str]:
-    """从锚点出发，把同一单元格内的零件并进来。"""
-    group = {anchor_handle}
-    changed = True
-    while changed:
-        changed = False
-        boxes = [polygons[handle].bounds for handle in group]
-        gx0 = min(box[0] for box in boxes)
-        gx1 = max(box[2] for box in boxes)
-        gy0 = min(box[1] for box in boxes)
-        gy1 = max(box[3] for box in boxes)
-        for handle, polygon in polygons.items():
-            if handle in group:
-                continue
-            min_x, min_y, max_x, max_y = polygon.bounds
-            dx = max(gx0 - max_x, min_x - gx1, 0.0)
-            dy = max(gy0 - max_y, min_y - gy1, 0.0)
-            if max(dx, dy) > CELL_GAP:
-                continue
-            same_row = _overlap_ratio(gy0, gy1, min_y, max_y) >= OVERLAP_RATIO
-            same_column = _overlap_ratio(gx0, gx1, min_x, max_x) >= OVERLAP_RATIO
-            if same_row or same_column:
-                group.add(handle)
-                changed = True
-    return sorted(group)
-
-
 def extract(dxf_path: Path, material: str, out_dir: Path) -> dict:
     doc = ezdxf.readfile(str(dxf_path))
-    polygons = _closed_polygons(doc)
+    polygons = closed_polygons_by_handle(
+        doc,
+        max_area=MAX_PART_AREA,
+        entity_types=("LWPOLYLINE", "POLYLINE", "CIRCLE"),
+    )
 
     labels = []
     for entity in doc.modelspace():
@@ -173,11 +78,21 @@ def extract(dxf_path: Path, material: str, out_dir: Path) -> dict:
     claimed: dict[str, set[str]] = {}
     cells = 0
     for point in labels:
-        found = _anchor(point, polygons)
+        found = find_anchor_polygon(
+            point,
+            polygons,
+            max_gap=ANCHOR_GAP_MAX,
+            gap_tolerance=ANCHOR_TOL,
+        )
         if found is None:
             continue
         anchor_handle, _polygon = found
-        handles = _cell(anchor_handle, polygons)
+        handles = grow_adjacent_cell(
+            anchor_handle,
+            polygons,
+            cell_gap=CELL_GAP,
+            overlap_ratio=OVERLAP_RATIO,
+        )
         for handle in handles:
             claimed.setdefault(handle, set()).add((point.x, point.y))
         cells += 1
