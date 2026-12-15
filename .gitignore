@@ -71,6 +71,26 @@ _analysis/st8_extra14_annotation/
 # customer artificial-stone pattern images stay local
 slab_patterns/images/
 
+# _analysis generated experiment outputs stay local; worklogs and analysis
+# scripts remain tracked, and curated evidence must be added deliberately.
+_analysis/*.dxf
+_analysis/*.json
+_analysis/*.xlsx
+_analysis/*.pkl
+_analysis/*.png
+_analysis/*.svg
+_analysis/*.prof
+_analysis/*.txt
+_analysis/**/*.dxf
+_analysis/**/*.json
+_analysis/**/*.xlsx
+_analysis/**/*.pkl
+_analysis/**/*.png
+_analysis/**/*.svg
+_analysis/**/*.prof
+_analysis/**/*.txt
+_analysis/st104_pdf_pages/
+
 # REA 分析工作区：厂商二进制、反编译源码与本地工具不入库
 # （targets/ 可从安装目录用 dump_evidence.ps1 重新复制，原始 SHA-256 记录在
 #   _analysis/rea_youshi/FINDINGS.md）
