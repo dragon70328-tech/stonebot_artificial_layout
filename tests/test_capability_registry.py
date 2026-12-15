@@ -75,17 +75,29 @@ def test_capability_registry_rejects_unknown_schema_and_duplicate_version():
 def test_capability_registry_reports_missing_capability_structurally():
     with pytest.raises(LookupError) as exc_info:
         DEFAULT_CAPABILITY_REGISTRY.require(
-            kind="strategy",
+            kind="adapter",
             input_schema="stonebot://schemas/DrawingRevision",
             output_schema="stonebot://schemas/SpecGroupExtraction",
         )
 
     payload = exc_info.value.args[0]
     assert payload["error_code"] == "capability_not_available"
-    assert payload["kind"] == "strategy"
+    assert payload["kind"] == "adapter"
     assert payload["output_schema"] == (
         "stonebot://schemas/SpecGroupExtraction"
     )
+
+
+def test_contained_spec_groups_capability_is_negotiable():
+    match = DEFAULT_CAPABILITY_REGISTRY.require(
+        kind="strategy",
+        input_schema="stonebot://schemas/DrawingRevision",
+        output_schema="stonebot://schemas/SpecGroupExtraction",
+    )
+
+    assert match.descriptor.capability_id == "strategy.contained_spec_groups"
+    assert match.descriptor.deterministic is True
+    assert match.descriptor.requires_human_confirmation is True
 
 
 def test_capability_gap_is_a_structured_failure_record():

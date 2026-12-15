@@ -195,6 +195,16 @@ uploaded
 - Codex/DSH/远端 minimal 同业务摘要；
 - CGR45、Citizen ST-6/ST-8、RIVA、水刀异形和清单排板固定基准。
 
+当前进度：
+
+- `src/spec_group_extraction.py` 已实现通用 `contained_spec_groups` 策略；
+- 策略只依赖配置中的 `spec_code`、材料列表和容器/标签规则，不包含项目文件名特判；
+- `group_id` 以容器相对几何、文字和组序号生成，整图平移、实体乱序和 handle
+  重生成后保持稳定；
+- 已用 RIVA 源图验证两种配置：`LH+BUH` 得到 51 组 / 153 面板，
+  `BUH` 得到 1107 组 / 3113 面板；
+- 尚待接入 `stonebot_extract_spec_groups`、预览确认门和原位 DXF 回读。
+
 ## 10. 非目标
 
 - 不做通用企业知识图谱或 OWL/RDF 平台；

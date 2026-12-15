@@ -210,6 +210,27 @@ def build_default_capability_registry(
             requires_human_confirmation=True,
         )
     )
+    registry.register(
+        CapabilityDescriptor(
+            capability_id="strategy.contained_spec_groups",
+            version="0.1.0",
+            kind="strategy",
+            description=(
+                "Extract specification groups contained in parent geometry "
+                "using spec-code labels and adjacent material labels."
+            ),
+            input_schemas=[f"{schema}DrawingRevision"],
+            output_schemas=[f"{schema}SpecGroupExtraction"],
+            supported_error_codes=[
+                "ambiguous_profile",
+                "unsupported_drawing_family",
+                "material_label_missing",
+                "unexpected_group_geometry_count",
+            ],
+            deterministic=True,
+            requires_human_confirmation=True,
+        )
+    )
     return registry
 
 
