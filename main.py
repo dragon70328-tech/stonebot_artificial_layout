@@ -59,9 +59,13 @@ from src.workflow import (
     nest_special_parts,
     postprocess_result,
     prepare_drawing,
-    resolve_drawing_profile,
     validate_mixed_nesting,
     _split_normal_parts_by_group,
+)
+from src.profile_resolution import (
+    AmbiguousProfileError,
+    format_ambiguous_profile_error,
+    resolve_drawing_profile,
 )
 from src.nesting_reviewer import find_reductions
 from src.nesting_contracts import CircularSawPolicy
@@ -977,6 +981,11 @@ def run(dxf_path: str, width: float, height: float, thickness: float,
         )
 
     # ── 读取 DXF / 匹配画像 / 编号 / 材料分组 ──
+    if drawing_profile is None:
+        drawing_profile = resolve_drawing_profile(
+            dxf_path,
+            use_case_library=not cold_start,
+        )
     prepared = prepare_drawing(
         dxf_path,
         drawing_profile=drawing_profile,
@@ -1725,14 +1734,18 @@ def main():
     if args.config:
         config = ProjectConfig.from_file(args.config)
         apply_cli_overrides_to_project_config(config, args)
-        outcome = run_with_config(
-            dxf_path,
-            config,
-            unit=UnitSystem.METRIC,
-            confirm_sheet_count=not args.no_confirm,
-            report_only=args.report_only,
-            check_only=args.check_only,
-        )
+        try:
+            outcome = run_with_config(
+                dxf_path,
+                config,
+                unit=UnitSystem.METRIC,
+                confirm_sheet_count=not args.no_confirm,
+                report_only=args.report_only,
+                check_only=args.check_only,
+            )
+        except AmbiguousProfileError as exc:
+            print(format_ambiguous_profile_error(exc))
+            sys.exit(2)
         if args.check_only:
             sys.exit(check_only_exit_code(outcome))
         return
@@ -1924,54 +1937,58 @@ def main():
             )
         )
 
-    outcome = run(
-        dxf_path, width, height, args.thickness, unit,
-        trials=trials, seed=args.seed, budget=budget,
-        skip_unnumbered=not args.include_unnumbered,
-        layers=layers, exclude_layers=exclude_layers,
-        drawing_profile=requested_drawing_profile,
-        profile=profile,
-        confirm_sheet_count=not args.no_confirm,
-        report_only=args.report_only,
-        special_size=parse_special_size(args.special_size),
-        check_only=args.check_only,
-        quick=quick,
-        pairing=args.pairing,
-        kerf_mm=args.kerf,
-        kerf_reserve_mm=args.kerf_reserve,
-        sheet_oversize=sheet_oversize,
-        usable_includes_oversize=args.usable_includes_oversize,
-        circular_saw_diameter=args.circular_saw_diameter,
-        saw_plunge_extra=args.saw_plunge_extra,
-        saw_safety_margin=args.saw_safety_margin,
-        auto_review=not args.no_auto_review,
-        review_budget_s=args.review_budget,
-        use_template=args.use_template,
-        bridge_template=args.bridge_template,
-        bridge_template_min_fill=args.bridge_template_min_fill,
-        cold_start=args.cold_start,
-        beam=not args.no_beam,
-        beam_width=args.beam_width,
-        beam_budget=args.beam_budget,
-        pattern_reuse=args.pattern_reuse,
-        parallel_workers=args.parallel_workers,
-        certified=args.certified,
-        compress=not args.no_compress,
-        rect_fast=not args.no_rect_fast,
-        low_fill_rework=args.low_fill_rework,
-        low_fill_threshold=args.low_fill_threshold,
-        candidate_mode=args.candidate_mode,
-        material_filter=parse_material_filter(args.material),
-        texture_patterns=args.texture_patterns,
-        texture_output=args.texture_output,
-        texture_image_reference_mode=args.texture_image_reference_mode,
-        texture_archive=args.texture_archive,
-        output_root=(
-            Path(args.output_root).expanduser().resolve()
-            if args.output_root
-            else None
-        ),
-    )
+    try:
+        outcome = run(
+            dxf_path, width, height, args.thickness, unit,
+            trials=trials, seed=args.seed, budget=budget,
+            skip_unnumbered=not args.include_unnumbered,
+            layers=layers, exclude_layers=exclude_layers,
+            drawing_profile=requested_drawing_profile,
+            profile=profile,
+            confirm_sheet_count=not args.no_confirm,
+            report_only=args.report_only,
+            special_size=parse_special_size(args.special_size),
+            check_only=args.check_only,
+            quick=quick,
+            pairing=args.pairing,
+            kerf_mm=args.kerf,
+            kerf_reserve_mm=args.kerf_reserve,
+            sheet_oversize=sheet_oversize,
+            usable_includes_oversize=args.usable_includes_oversize,
+            circular_saw_diameter=args.circular_saw_diameter,
+            saw_plunge_extra=args.saw_plunge_extra,
+            saw_safety_margin=args.saw_safety_margin,
+            auto_review=not args.no_auto_review,
+            review_budget_s=args.review_budget,
+            use_template=args.use_template,
+            bridge_template=args.bridge_template,
+            bridge_template_min_fill=args.bridge_template_min_fill,
+            cold_start=args.cold_start,
+            beam=not args.no_beam,
+            beam_width=args.beam_width,
+            beam_budget=args.beam_budget,
+            pattern_reuse=args.pattern_reuse,
+            parallel_workers=args.parallel_workers,
+            certified=args.certified,
+            compress=not args.no_compress,
+            rect_fast=not args.no_rect_fast,
+            low_fill_rework=args.low_fill_rework,
+            low_fill_threshold=args.low_fill_threshold,
+            candidate_mode=args.candidate_mode,
+            material_filter=parse_material_filter(args.material),
+            texture_patterns=args.texture_patterns,
+            texture_output=args.texture_output,
+            texture_image_reference_mode=args.texture_image_reference_mode,
+            texture_archive=args.texture_archive,
+            output_root=(
+                Path(args.output_root).expanduser().resolve()
+                if args.output_root
+                else None
+            ),
+        )
+    except AmbiguousProfileError as exc:
+        print(format_ambiguous_profile_error(exc))
+        sys.exit(2)
     if args.check_only:
         sys.exit(check_only_exit_code(outcome))
 

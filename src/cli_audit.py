@@ -42,7 +42,11 @@ from src.spec_list import (
 )
 from src.visual_evidence import write_issue_evidence_svg
 from src.visual_renderer import write_dxf_overview_svg
-from src.workflow import resolve_drawing_profile
+from src.profile_resolution import (
+    AmbiguousProfileError,
+    format_ambiguous_profile_error,
+    resolve_drawing_profile,
+)
 
 MAX_EVIDENCE_ISSUES = 100
 
@@ -148,7 +152,11 @@ def run_audit(
     out_dir = make_output_dir(dxf_path)
 
     if drawing_profile is None:
-        drawing_profile = resolve_drawing_profile(dxf_path)
+        try:
+            drawing_profile = resolve_drawing_profile(dxf_path)
+        except AmbiguousProfileError as exc:
+            print(format_ambiguous_profile_error(exc))
+            sys.exit(2)
     if drawing_profile is None:
         print("错误：审图模式需要匹配到 drawing_profiles/*.json 图纸画像。")
         sys.exit(1)
