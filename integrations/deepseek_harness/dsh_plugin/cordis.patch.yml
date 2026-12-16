@@ -1,16 +1,15 @@
-# DSH loads the host's MCP client as a normal Cordis plugin row. The Stonebot
-# launcher remains outside DSH so Python and CAD dependencies can be upgraded
-# independently from the Harness.
-- id: agent-preset-registry
-  name: "@deepseek-ai/dsh-agent-preset-registry"
-  config:
-    default: stonebot
+# The client half adds a sidebar entry; the StoneBot preset carries its own
+# prompt and scoped MCP client. Ordinary DSH presets remain unchanged.
 - insert:
+    - id: stonebot-artificial-layout
+      name: "dsh-stonebot-artificial-stone-layout"
     - id: preset-stonebot
       name: "@deepseek-ai/dsh-agent-preset"
       config:
         id: stonebot
-        order: 0
+        name: StoneBot
+        description: 人造石 DXF 审图、规格组提取与排板
+        order: 10
         plugins:
           - id: persona
             name: "@deepseek-ai/dsh-persona"
@@ -23,20 +22,21 @@
             name: "@deepseek-ai/dsh-latest-reminder"
           - id: tool-ask-user
             name: "@deepseek-ai/dsh-tool-ask-user"
-    - id: stonebot-agent-extension
-      name: "dsh-stonebot-artificial-stone-layout"
-    - id: mcp-stonebot
-      name: "@deepseek-ai/dsh-mcp-client"
-      config:
-        serverName: stonebot
-        transport: stdio
-        command: !!js process.env.STONEBOT_PYTHON || "python"
-        args:
-          - "-X"
-          - "utf8"
-          - !!js process.env.STONEBOT_LAUNCHER
-          - "--tool-profile"
-          - "workflow"
-          - "--host-name"
-          - "deepseek_harness"
-        failOnStartupError: true
+          - id: stonebot-prompt
+            name: "dsh-stonebot-artificial-stone-layout/preset"
+          - id: mcp-stonebot
+            name: "@deepseek-ai/dsh-mcp-client"
+            config:
+              serverName: stonebot
+              transport: stdio
+              command: !!js process.env.STONEBOT_PYTHON || "python"
+              args:
+                - "-X"
+                - "utf8"
+                - !!js process.env.STONEBOT_LAUNCHER
+                - "--tool-profile"
+                - "workflow"
+                - "--host-name"
+                - "deepseek_harness"
+              cwd: !!js process.env.STONEBOT_ROOT || "."
+              failOnStartupError: true

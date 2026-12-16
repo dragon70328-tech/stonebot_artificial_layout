@@ -54,6 +54,12 @@ DSH 适配声明检查、Claude Code/Kimi Code 的 stdio 配置与共享启动�
 验证；模型只获得固定 MCP 工具，默认预设不开放终端、文件、网页或子代理。
 详见 `docs/dsh-riva-acceptance-2026-12-16.md`。
 
+同日后半段将 DSH 入口收敛为单窗口原生侧栏插件：点击
+`stonebot_artificial_layout` 直接在当前 DSH 中创建本地项目工作区与 StoneBot
+预设会话；提示词和 MCP client 作用域限定在该预设，`standard` 会话保持默认且
+看不到 StoneBot 工具。实现不再需要 PowerShell、第二个 DSH 或新浏览器页面。
+详见 `docs/dsh-native-plugin-acceptance-2026-12-16.md`。
+
 满足以上门禁后，MCP 才能称为 v1 完成。
 
 ## 第二轨：独立 SaaS Harness

@@ -1,6 +1,7 @@
 {
   "meta": {
-    "title": "StoneBot-Artificial-Stone-Layout",
-    "description": "通过 StoneBot MCP 工具审图并迭代人造石排板。"
+    "title": "stonebot_artificial_layout",
+    "description": "在 DSH 侧栏一键打开本地 StoneBot 项目的审图、规格组提取与排板对话。",
+    "detail": "docs/DETAIL.md"
   }
 }

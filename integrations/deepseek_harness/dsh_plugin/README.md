@@ -1,22 +1,38 @@
-# StoneBot-Artificial-Stone-Layout for DeepSeek Harness
+# StoneBot native sidebar plugin for DeepSeek Harness
 
-This bundle mounts `@deepseek-ai/dsh-mcp-client` against StoneBot MCP and
-registers the conversational StoneBot system prompt. It does not duplicate
-drawing recognition or nesting logic.
+This bundle adds a `stonebot_artificial_layout` entry under Plugins in the DSH
+sidebar. Clicking the StoneBot robot icon creates or reopens the local StoneBot
+project workspace and enters a fresh conversation bound to the `stonebot`
+Agent preset in the same DSH window.
 
-The bundle also installs a `stonebot` agent preset containing only the persona,
-latest reminder and user-question tool. It does not include terminal,
-filesystem, web, skill, subagent or workflow-authoring tools.
+The `stonebot` preset is scoped:
 
-For normal local installation, run:
+- it contains the StoneBot prompt, user-question tool and `workflow` MCP client;
+- its tools are absent from ordinary `standard` sessions;
+- it never overrides the profile's default preset;
+- it contains no terminal, filesystem, web, skill or subagent tools.
+
+The bundle does not duplicate drawing recognition or nesting logic. It uses
+the local StoneBot project and Python environment materialized at build time.
+
+Build a downloadable package for the current machine:
 
 ```powershell
-python -X utf8 scripts\setup_dsh_profile.py `
-  --profile-name stonebot `
-  --python .\.venv\Scripts\python.exe
+python -X utf8 scripts\build_dsh_plugin.py `
+  --project-root . `
+  --python .\.venv\Scripts\python.exe `
+  --data-root .\output\dsh_eval_data `
+  --logo C:\path\to\stonebot_logo.png `
+  --output-dir .\output\dsh_plugin_dist `
+  --force
 ```
 
-The installer materializes concrete absolute paths and copies this dependency-
-free bundle into the selected DSH profile. When using the template directly,
-set `STONEBOT_PYTHON` and `STONEBOT_LAUNCHER` in the DSH process environment.
-The template starts MCP with `--tool-profile workflow`.
+Install the generated `.tgz` into the DSH profile where the icon should appear:
+
+```powershell
+dsh plugin --profile desktop add .\output\dsh_plugin_dist\dsh-stonebot-artificial-stone-layout-0.3.0.tgz
+```
+
+The committed template resolves paths from `STONEBOT_PYTHON`,
+`STONEBOT_LAUNCHER` and `STONEBOT_ROOT`; the build script replaces those
+placeholders with concrete local paths and embeds the processed sidebar icon.

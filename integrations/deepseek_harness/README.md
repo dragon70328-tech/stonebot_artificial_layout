@@ -1,10 +1,39 @@
-# DeepSeek Harness Adapter
+# DeepSeek Harness Integration
 
-StoneBot 通过同一个 MCP Server 接入 Codex 与 DeepSeek Harness，不维护第二套
-读图或排板实现。DSH 使用固定的 `workflow` 工具档，模型只负责理解需求、调用
-StoneBot 工具、汇报结果并等待人工确认。
+StoneBot 通过同一个 MCP Server 接入 DeepSeek Harness，不维护第二套读图或排板
+实现。当前有两种使用形态：
 
-## 推荐安装
+1. **原生侧栏插件（推荐日常使用）**：安装到现有 DSH profile 后，在“插件”下方
+   显示机器人图标与 `stonebot_artificial_layout`。点击后在同一 DSH 窗口创建
+   本地 StoneBot 工作区并进入 `StoneBot` 预设的空白对话，无需 PowerShell、第二套
+   DSH 或浏览器页面。
+2. **专用 `stonebot` profile（隔离运行）**：适合固定以 StoneBot 模式启动 DSH 的
+   场景；默认预设为 StoneBot，其余标准会话不与它混用。
+
+## 原生侧栏插件
+
+构建当前机器可下载安装的插件包：
+
+```powershell
+python -X utf8 scripts\build_dsh_plugin.py `
+  --project-root . `
+  --python .\.venv\Scripts\python.exe `
+  --data-root .\output\dsh_eval_data `
+  --logo C:\Users\drago\Desktop\临时文件\stonebot_logo.png `
+  --output-dir .\output\dsh_plugin_dist `
+  --force
+```
+
+生成 `.tgz` 和展开目录后，通过 DSH 插件页的“添加插件”选择包，或使用官方命令：
+
+```powershell
+dsh plugin --profile desktop add .\output\dsh_plugin_dist\dsh-stonebot-artificial-stone-layout-0.3.0.tgz
+```
+
+插件不会覆盖 `standard` 默认预设；MCP client 位于 `stonebot` 预设内部，因此
+StoneBot 工具只出现在 StoneBot 会话中。
+
+## 专用 `stonebot` profile
 
 在仓库根目录执行：
 
@@ -15,7 +44,7 @@ python -X utf8 scripts\setup_dsh_profile.py `
   --data-root C:\path\to\stonebot-data
 ```
 
-然后启动：
+该脚本写入 profile 级默认预设 `stonebot`。然后启动：
 
 ```powershell
 dsh --profile stonebot
@@ -23,10 +52,10 @@ dsh --profile stonebot
 
 安装器会生成一个自包含 profile：
 
-- 注册 `dsh-stonebot-artificial-stone-layout` 插件；
+- 注册 `dsh-stonebot-artificial-stone-layout` 插件与侧栏入口；
 - 启动 `--tool-profile workflow`；
-- 将默认 Agent 预设切换为 `stonebot`，不暴露终端、文件读写、网页、技能或
-  子代理工具；
+- profile 级默认 Agent 预设设为 `stonebot`，不暴露终端、文件读写、网页、技能
+  或子代理工具；
 - 使用 `failOnStartupError: true`，MCP 启动失败时不会带着无工具状态继续；
 - 默认模型路由沿用当前账号登录的 `deepseek-account`，可在 profile 的
   `cordis.patch.yml` 中调整。
@@ -77,8 +106,15 @@ stonebot_extract_spec_groups(preview_only=true)
 - 另以 `雪花白洗手台（小利）1.8.dxf` 完成普通审图/排板闭环：6 板件、4 孔洞、
   1 张 3200×1600 大板、出材率 18.3%、校验错误 0、`stage=completed`，模型全程
   仅调用 `workflow` 工具。
+- 原生侧栏插件在 DSH 0.3.0-rc.2 中通过真实 UI 验收：图标与名称显示在插件列表
+  下方，点击后同窗口进入本地项目工作区和 `StoneBot` 预设；StoneBot 会话可见
+  8 个 MCP 工具，随后新建的标准会话为 0 个 StoneBot MCP 工具，且默认预设仍为
+  “标准模式”。
 
-完整记录见 [dsh-riva-acceptance-2026-12-16.md](../../docs/dsh-riva-acceptance-2026-12-16.md)。
+完整记录见
+[dsh-riva-acceptance-2026-12-16.md](../../docs/dsh-riva-acceptance-2026-12-16.md)
+和
+[dsh-native-plugin-acceptance-2026-12-16.md](../../docs/dsh-native-plugin-acceptance-2026-12-16.md)。
 
 ## 模板插件
 

@@ -1,6 +1,6 @@
 {
   "adapter_id": "deepseek-stonebot-artificial-stone-layout",
-  "version": "0.2.5",
+  "version": "0.3.0",
   "harness": "deepseek",
   "transport": "mcp_stdio",
   "requested_tool_profile": "workflow",
@@ -41,6 +41,16 @@
       "sheets": 1,
       "yield_rate": 18.3,
       "validation_errors": 0
+    },
+    "native_sidebar_entry": {
+      "verified": true,
+      "dsh_version": "0.3.0-rc.2",
+      "label": "stonebot_artificial_layout",
+      "session_preset": "stonebot",
+      "stonebot_mcp_tool_count": 8,
+      "standard_mcp_tool_count": 0,
+      "default_preset_preserved": true,
+      "same_window_navigation": true
     }
   }
 }

@@ -20,6 +20,7 @@
 |---|---|---|
 | Runtime / 服务 | `api_worker.py` | 独立运行异步排板 worker |
 | Runtime / 服务 | `run_local_runtime.py` | 启动本地 StoneBot MCP Runtime |
+| Runtime / 服务 | `build_dsh_plugin.py` | 生成可下载安装的 StoneBot DSH 原生侧栏插件包 |
 | Runtime / 服务 | `setup_dsh_profile.py` | 安装仅开放 StoneBot MCP 的 DeepSeek Harness 本地 profile |
 | Runtime / 服务 | `run_license_service.py` | 启动许可服务 |
 | Runtime / 服务 | `remote_mcp_worker.py` | 隔离执行一次租户级 MCP 工具调用 |

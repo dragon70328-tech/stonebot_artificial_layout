@@ -1,6 +1,7 @@
 {
   "meta": {
-    "title": "StoneBot-Artificial-Stone-Layout",
-    "description": "Audit DXF drawings and iterate artificial-stone nesting through StoneBot MCP tools."
+    "title": "stonebot_artificial_layout",
+    "description": "Open a local StoneBot workspace and scoped DXF audit, spec extraction and nesting conversation from the DSH sidebar.",
+    "detail": "docs/DETAIL.md"
   }
 }

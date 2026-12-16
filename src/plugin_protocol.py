@@ -11,7 +11,7 @@ from __future__ import annotations
 from typing import Any
 
 
-PLUGIN_VERSION = "0.2.5"
+PLUGIN_VERSION = "0.3.0"
 SCHEMA_VERSION = "0.1.0"
 MCP_CONTRACT_VERSION = "0.2.3"
 MCP_PROTOCOL_VERSION = "2025-06-18"

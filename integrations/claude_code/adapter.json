@@ -1,6 +1,6 @@
 {
   "adapter_id": "claude-code-stonebot-artificial-stone-layout",
-  "version": "0.2.5",
+  "version": "0.3.0",
   "harness": "claude_code",
   "transport": "mcp_stdio",
   "requested_tool_profile": "compact",

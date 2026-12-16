@@ -356,8 +356,15 @@ def _check_dsh_adapter() -> dict[str, Any]:
     plugin_manifest = json.loads(
         (plugin_root / "package.json").read_text(encoding="utf-8")
     )
-    plugin_source = (plugin_root / "lib" / "index.js").read_text(
+    plugin_source = (plugin_root / "lib" / "preset.js").read_text(
         encoding="utf-8"
+    )
+    has_client = (
+        plugin_manifest.get("dsh", {})
+        .get("client", {})
+        .get("platform")
+        == "web"
+        and (plugin_root / "client" / "client.js").is_file()
     )
     plugin_patch = (plugin_root / "cordis.patch.yml").read_text(
         encoding="utf-8"
@@ -379,11 +386,15 @@ def _check_dsh_adapter() -> dict[str, Any]:
         and "stonebot_start_job" in prompt
         and "stonebot_extract_spec_groups" in prompt
         and "systemPrompt.section" in plugin_source
-        and "stonebot-agent-extension" in plugin_patch
+        and "stonebot-artificial-layout" in plugin_patch
+        and "preset-stonebot" in plugin_patch
+        and "stonebot-prompt" in plugin_patch
+        and "mcp-stonebot" in plugin_patch
         and "--host-name" in plugin_patch
         and "deepseek_harness" in plugin_patch
-        and "default: stonebot" in plugin_patch
+        and "default: stonebot" not in plugin_patch
         and "workflow" in plugin_patch
+        and has_client
         and adapter.get("acceptance", {}).get("host_ui_verified") is True
     )
     return {
@@ -392,6 +403,7 @@ def _check_dsh_adapter() -> dict[str, Any]:
         "tool_profile": adapter.get("requested_tool_profile"),
         "automatic_system_prompt": "systemPrompt.section" in plugin_source,
         "natural_language_prompt": prompt_path.is_file(),
+        "client_sidebar_entry": has_client,
         "host_ui_verified": adapter.get("acceptance", {}).get(
             "host_ui_verified"
         ),

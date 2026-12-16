@@ -1,9 +1,10 @@
 {
   "name": "dsh-stonebot-artificial-stone-layout",
-  "version": "0.2.5",
-  "description": "DeepSeek Harness adapter for Stonebot DXF audit and nesting through MCP.",
+  "version": "0.3.0",
+  "description": "One-click StoneBot workspace and scoped MCP conversation for DXF audit, spec extraction and nesting in DeepSeek Harness.",
   "type": "module",
   "main": "lib/index.js",
+  "icon": "assets/stonebot_icon.png",
   "private": true,
   "keywords": [
     "deepseek",
@@ -17,35 +18,62 @@
     "bundle": {
       "patch": "./cordis.patch.yml"
     },
-    "compatibility": {
-      "dsh": ">=0.2.0-rc.1 <0.3.0-0"
-    }
-  },
-  "dshhub": {
-    "schemaVersion": 1,
-    "displayName": "StoneBot-Artificial-Stone-Layout",
-    "summary": "Audit DXF drawings and iterate artificial-stone nesting through Stonebot MCP tools.",
-    "categories": [
-      "Manufacturing",
-      "MCP"
-    ],
-    "surfaces": [
-      "host"
-    ],
-    "capabilities": {
-      "provides": [
-        "mcp:stonebot"
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-workspace"
       ]
     },
     "compatibility": {
-      "dsh": ">=0.2.0-rc.1 <0.3.0-0",
+      "dsh": ">=0.2.1-rc.1 <0.4.0-0"
+    }
+  },
+  "engines": {
+    "node": ">=20",
+    "dsh": ">=0.2.1-rc.1 <0.4.0-0"
+  },
+  "exports": {
+    ".": "./lib/index.js",
+    "./preset": "./lib/preset.js",
+    "./client": "./client/client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./assets/stonebot_icon.png",
+    "./package.json": "./package.json"
+  },
+  "dshhub": {
+    "schemaVersion": 1,
+    "displayName": "stonebot_artificial_layout",
+    "summary": "Open a StoneBot workspace and scoped DXF audit/nesting conversation directly inside DeepSeek Harness.",
+    "categories": [
+      "Manufacturing",
+      "MCP",
+      "Workspace"
+    ],
+    "surfaces": [
+      "host",
+      "web"
+    ],
+    "capabilities": {
+      "provides": [
+        "mcp:stonebot",
+        "ui:stonebot-artificial-layout"
+      ]
+    },
+    "compatibility": {
+      "dsh": ">=0.2.1-rc.1 <0.4.0-0",
       "node": ">=20"
     }
   },
   "files": [
     "cordis.patch.yml",
     "lib",
+    "client",
     "locale",
-    "prompts"
+    "prompts",
+    "docs",
+    "assets",
+    "README.md"
   ]
 }

@@ -132,20 +132,24 @@ def test_dsh_plugin_exposes_localized_product_name():
         (plugin_root / "package.json").read_text(encoding="utf-8")
     )
 
-    assert manifest["version"] == "0.2.5"
+    assert manifest["version"] == "0.3.0"
+    assert manifest["icon"] == "assets/stonebot_icon.png"
+    assert manifest["exports"]["./client"] == "./client/client.js"
+    assert manifest["exports"]["./preset"] == "./lib/preset.js"
+    assert manifest["dsh"]["client"]["platform"] == "web"
     assert "locale" in manifest["files"]
     assert "prompts" in manifest["files"]
     assert "systemPrompt" in (
-        plugin_root / "lib" / "index.js"
-    ).read_text(encoding="utf-8")
-    assert "stonebot-agent-extension" in (
-        plugin_root / "cordis.patch.yml"
+        plugin_root / "lib" / "preset.js"
     ).read_text(encoding="utf-8")
     patch = (plugin_root / "cordis.patch.yml").read_text(
         encoding="utf-8"
     )
+    assert "stonebot-artificial-layout" in patch
+    assert "preset-stonebot" in patch
+    assert "stonebot-prompt" in patch
     assert "workflow" in patch
-    assert "default: stonebot" in patch
+    assert "default: stonebot" not in patch
     assert "tool-pwsh" not in patch
     assert "tool-fs" not in patch
     prompt = (
@@ -161,8 +165,9 @@ def test_dsh_plugin_exposes_localized_product_name():
         )
         assert (
             locale["meta"]["title"]
-            == "StoneBot-Artificial-Stone-Layout"
+            == "stonebot_artificial_layout"
         )
+        assert locale["meta"]["detail"] == "docs/DETAIL.md"
 
 
 def test_dsh_local_plugin_keeps_prompt_and_isolated_launcher(tmp_path):
@@ -191,10 +196,22 @@ def test_dsh_local_plugin_keeps_prompt_and_isolated_launcher(tmp_path):
 
     assert completed.returncode == 0, completed.stderr
     patch = (output / "cordis.patch.yml").read_text(encoding="utf-8")
-    assert "stonebot-agent-extension" in patch
+    assert "stonebot-artificial-layout" in patch
+    assert "preset-stonebot" in patch
+    assert "stonebot-prompt" in patch
     assert "host_launcher.py" in patch
     assert "--host-name" in patch
     assert "deepseek_harness" in patch
+    assert "default: stonebot" not in patch
+    client = (output / "client" / "client.js").read_text(encoding="utf-8")
+    assert "__STONEBOT_" not in client
+    assert PROJECT_ROOT.as_posix() in client
+    assert "data:image/png;base64," in client
+    assert (output / "assets" / "stonebot_icon.png").is_file()
+    manifest = json.loads(
+        (output / "package.json").read_text(encoding="utf-8")
+    )
+    assert manifest["version"] == "0.3.0"
     assert (output / "prompts" / "stonebot.md").is_file()
 
 
