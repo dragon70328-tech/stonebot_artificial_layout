@@ -27,7 +27,7 @@ def test_registry_loads_and_names_are_unique():
     assert names, "注册表不能为空"
     assert len(names) == len(set(names))
     for case in cases:
-        assert case["kind"] in {"read", "nesting"}
+        assert case["kind"] in {"read", "nesting", "spec_group"}
         assert case.get("expected") or case.get("limits")
         assert case.get("notes"), f"{case['name']} 必须说明期望值来源"
 

@@ -212,6 +212,54 @@
         30,
         30
       ]
+    },
+    {
+      "name": "riva_lh_buh_spec_groups",
+      "kind": "spec_group",
+      "input": "C:/Users/drago/iCloudDrive/Desktop/石英石/RIVA_/RIVA5&6.dxf",
+      "strategy": "contained_spec_groups",
+      "spec_code": "LH+BUH",
+      "materials": [
+        "ST-1",
+        "ST-2"
+      ],
+      "min_geometry_per_group": 2,
+      "max_geometry_per_group": 3,
+      "slow": true,
+      "expected": {
+        "groups": 51,
+        "panel_geometries": 153,
+        "material_counts": {
+          "ST-1": 17,
+          "ST-2": 34
+        },
+        "issue_count": 0
+      },
+      "notes": "RIVA 私有真实图纸（不入 Git）规格组基线：2026-11-26 人工验收 LH+BUH 得到 17 个父块 / 51 组 / 153 个几何；样本缺失时基准记为 skipped。"
+    },
+    {
+      "name": "riva_buh_spec_groups",
+      "kind": "spec_group",
+      "input": "C:/Users/drago/iCloudDrive/Desktop/石英石/RIVA_/RIVA5&6.dxf",
+      "strategy": "contained_spec_groups",
+      "spec_code": "BUH",
+      "materials": [
+        "ST-1",
+        "ST-2"
+      ],
+      "min_geometry_per_group": 2,
+      "max_geometry_per_group": 3,
+      "slow": true,
+      "expected": {
+        "groups": 1107,
+        "panel_geometries": 3113,
+        "material_counts": {
+          "ST-1": 369,
+          "ST-2": 738
+        },
+        "issue_count": 0
+      },
+      "notes": "RIVA 私有真实图纸（不入 Git）规格组基线：2026-11-30 人工验收普通 BUH 得到 369 个父块 / 1107 组 / 3113 个几何，其中 2 个图形 208 组、3 个图形 899 组；样本缺失时基准记为 skipped。"
     }
   ]
 }

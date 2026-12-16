@@ -130,6 +130,88 @@ def run_read_case(case: dict[str, Any], dxf_path: Path) -> dict[str, Any]:
     }
 
 
+def summarize_spec_group_extraction(extraction) -> dict[str, Any]:
+    """Compact result summary shared by spec_group benchmark cases."""
+    material_counts: dict[str, int] = {}
+    for group in extraction.groups:
+        if group.material_code:
+            material_counts[group.material_code] = (
+                material_counts.get(group.material_code, 0) + 1
+            )
+    panel_geometries = sum(
+        1
+        for group in extraction.groups
+        for member in group.members
+        if member.role == "panel"
+    )
+    return {
+        "groups": len(extraction.groups),
+        "panel_geometries": panel_geometries,
+        "material_counts": dict(sorted(material_counts.items())),
+        "issue_count": len(extraction.issues),
+    }
+
+
+def run_spec_group_case(case: dict[str, Any], dxf_path: Path) -> dict[str, Any]:
+    from src.spec_group_extraction import (
+        ContainedSpecGroupConfig,
+        extract_contained_spec_groups,
+    )
+
+    config = ContainedSpecGroupConfig(
+        spec_code=str(case["spec_code"]),
+        materials=tuple(case.get("materials") or []),
+        material_prefix=str(case.get("material_prefix", "材料：")),
+        material_y_tolerance=float(case.get("material_y_tolerance", 2.0)),
+        material_max_dx=float(case.get("material_max_dx", 2500.0)),
+        geometry_max_area=float(case.get("geometry_max_area", 5_000_000.0)),
+        min_geometry_per_group=int(case.get("min_geometry_per_group", 1)),
+        max_geometry_per_group=(
+            int(case["max_geometry_per_group"])
+            if case.get("max_geometry_per_group") is not None
+            else None
+        ),
+    )
+    started = time.perf_counter()
+    extraction = extract_contained_spec_groups(
+        dxf_path,
+        config,
+        preview_only=True,
+    )
+    elapsed = time.perf_counter() - started
+    actual = summarize_spec_group_extraction(extraction)
+    expected = case.get("expected") or {}
+    mismatches = {
+        key: {"expected": value, "actual": actual.get(key)}
+        for key, value in expected.items()
+        if actual.get(key) != value
+    }
+
+    deterministic = True
+    digest_first = extraction.output_digest or ""
+    digest_second = digest_first
+    if case.get("check_determinism", True):
+        second = extract_contained_spec_groups(
+            dxf_path,
+            config,
+            preview_only=True,
+        )
+        digest_second = second.output_digest or ""
+        deterministic = digest_second == digest_first
+
+    return {
+        "kind": "spec_group",
+        "input": display_path(dxf_path),
+        "actual": actual,
+        "expected": expected,
+        "mismatches": mismatches,
+        "deterministic": deterministic,
+        "digest": digest_first,
+        "elapsed_s": round(elapsed, 2),
+        "passed": not mismatches and deterministic,
+    }
+
+
 def run_nesting_case(case: dict[str, Any], dxf_path: Path) -> dict[str, Any]:
     import main as app
     from src.constraints import PROFILES
@@ -217,6 +299,17 @@ def run_nesting_case(case: dict[str, Any], dxf_path: Path) -> dict[str, Any]:
     }
 
 
+def run_case(case: dict[str, Any], dxf_path: Path) -> dict[str, Any]:
+    kind = case.get("kind")
+    if kind == "read":
+        return run_read_case(case, dxf_path)
+    if kind == "spec_group":
+        return run_spec_group_case(case, dxf_path)
+    if kind == "nesting":
+        return run_nesting_case(case, dxf_path)
+    raise ValueError(f"unsupported benchmark case kind: {kind!r}")
+
+
 # ------------------------------------------------------------------- synthetic
 def _write_dxf(path: Path, callback) -> None:
     import ezdxf
@@ -267,6 +360,35 @@ def build_synthetic_cases(tmp_dir: Path) -> list[dict[str, Any]]:
 
     _write_dxf(renamed, _renamed)
 
+    spec_groups = tmp_dir / "synthetic_contained_spec_groups.dxf"
+    import ezdxf
+
+    spec_doc = ezdxf.new("R2010")
+    spec_msp = spec_doc.modelspace()
+    spec_msp.add_lwpolyline(
+        [(0, 0), (4000, 0), (4000, 2000), (0, 2000)],
+        close=True,
+    )
+    for label_x, material, left, right in (
+        (100, "ST-1", 100, 600),
+        (2100, "ST-2", 2100, 2600),
+    ):
+        spec_msp.add_lwpolyline(
+            [(left, 500), (right, 500), (right, 800), (left, 800)],
+            close=True,
+        )
+        spec_msp.add_text(
+            "LH+BUH",
+            height=20,
+            dxfattribs={"insert": (label_x, 100)},
+        )
+        spec_msp.add_text(
+            f"材料：{material}",
+            height=20,
+            dxfattribs={"insert": (label_x + 20, 100)},
+        )
+    spec_doc.saveas(spec_groups)
+
     nested_profile = {
         "name": "synthetic_nested_holes",
         "version": "1.0.0",
@@ -307,6 +429,26 @@ def build_synthetic_cases(tmp_dir: Path) -> list[dict[str, Any]]:
             "expected": {"panels": 2, "holes": 2, "numbers": 2},
             "notes": "图层扰动：图层名全部改名，几何 + 文本仍是主证据",
         },
+        {
+            "name": "synthetic_contained_spec_groups",
+            "kind": "spec_group",
+            "path": spec_groups,
+            "strategy": "contained_spec_groups",
+            "spec_code": "LH+BUH",
+            "materials": ["ST-1", "ST-2"],
+            "min_geometry_per_group": 1,
+            "expected": {
+                "groups": 2,
+                "panel_geometries": 2,
+                "material_counts": {"ST-1": 1, "ST-2": 1},
+                "issue_count": 0,
+            },
+            "check_determinism": True,
+            "notes": (
+                "合成规格组用例：容器内规格代码 + 相邻材料 + 横向区间；"
+                "双跑比较提取摘要锁定确定性"
+            ),
+        },
     ]
 
 
@@ -332,7 +474,7 @@ def main(argv: list[str] | None = None) -> int:
             if wanted and case["name"] not in wanted:
                 continue
             try:
-                result = run_read_case(case, case["path"])
+                result = run_case(case, case["path"])
             except Exception as exc:  # noqa: BLE001 - 报告而不是崩溃
                 result = {"passed": False, "error": f"{type(exc).__name__}: {exc}"}
             result.update(
@@ -370,10 +512,7 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 continue
             try:
-                if case["kind"] == "read":
-                    result = run_read_case(case, dxf_path)
-                else:
-                    result = run_nesting_case(case, dxf_path)
+                result = run_case(case, dxf_path)
             except Exception as exc:  # noqa: BLE001
                 result = {"passed": False, "error": f"{type(exc).__name__}: {exc}"}
             result.update(
@@ -408,6 +547,8 @@ def main(argv: list[str] | None = None) -> int:
         elif item.get("kind") == "read":
             detail = f" {item.get('actual')} ({item.get('elapsed_s')}s)"
         elif item.get("kind") == "nesting":
+            detail = f" {item.get('actual')} ({item.get('elapsed_s')}s)"
+        elif item.get("kind") == "spec_group":
             detail = f" {item.get('actual')} ({item.get('elapsed_s')}s)"
         print(f"[{mark}] {item['name']}{detail}")
 
