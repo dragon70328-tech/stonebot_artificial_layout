@@ -17,34 +17,61 @@ def _yaml_string(value: str) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
-def main() -> int:
+def materialize_plugin(
+    output: str | Path,
+    *,
+    python: str | Path,
+    tool_profile: str = "workflow",
+    data_root: str | Path | None = None,
+) -> Path:
+    """Create one concrete local plugin bundle for the current machine."""
+    if tool_profile not in {"full", "compact", "minimal", "workflow"}:
+        raise ValueError(f"unsupported tool profile: {tool_profile}")
     root = Path(__file__).resolve().parents[2]
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--python", required=True)
-    parser.add_argument("--output", required=True)
-    parser.add_argument(
-        "--tool-profile",
-        choices=["full", "compact"],
-        default="compact",
-    )
-    args = parser.parse_args()
-
-    template = Path(__file__).parent / "dsh_plugin"
-    output = Path(args.output).resolve()
+    template = Path(__file__).resolve().parent / "dsh_plugin"
+    output = Path(output).resolve()
     if output.exists():
-        raise SystemExit(f"output already exists: {output}")
+        raise FileExistsError(f"output already exists: {output}")
     shutil.copytree(template, output)
 
     launcher = (root / "integrations" / "host_launcher.py").resolve()
-    python = Path(args.python).expanduser().resolve()
+    python = Path(python).expanduser().resolve()
     if not launcher.exists():
-        raise SystemExit(f"launcher not found: {launcher}")
+        raise FileNotFoundError(f"launcher not found: {launcher}")
     if not python.exists():
-        raise SystemExit(f"python not found: {python}")
+        raise FileNotFoundError(f"python not found: {python}")
+
+    extra_args = ""
+    if data_root is not None:
+        extra_args = (
+            '          - "--data-root"\n'
+            f"          - {_yaml_string(Path(data_root).expanduser().resolve().as_posix())}\n"
+        )
 
     patch = (
         "# Generated for this machine by make_local_plugin.py.\n"
+        "- id: agent-preset-registry\n"
+        "  name: \"@deepseek-ai/dsh-agent-preset-registry\"\n"
+        "  config:\n"
+        "    default: stonebot\n"
         "- insert:\n"
+        "    - id: preset-stonebot\n"
+        "      name: \"@deepseek-ai/dsh-agent-preset\"\n"
+        "      config:\n"
+        "        id: stonebot\n"
+        "        order: 0\n"
+        "        plugins:\n"
+        "          - id: persona\n"
+        "            name: \"@deepseek-ai/dsh-persona\"\n"
+        "            config:\n"
+        "              prefix: >-\n"
+        "                你是 StoneBot 人造石加工助手。所有 DXF 识别、规格组提取、\n"
+        "                排板和交付只能通过 StoneBot MCP 工具完成；不得读写本地文件、\n"
+        "                执行终端命令、修改代码或绕过 StoneBot 的确认门。\n"
+        "          - id: latest-reminder\n"
+        "            name: \"@deepseek-ai/dsh-latest-reminder\"\n"
+        "          - id: tool-ask-user\n"
+        "            name: \"@deepseek-ai/dsh-tool-ask-user\"\n"
         "    - id: stonebot-agent-extension\n"
         '      name: "dsh-stonebot-artificial-stone-layout"\n'
         "    - id: mcp-stonebot\n"
@@ -58,12 +85,34 @@ def main() -> int:
         '          - "utf8"\n'
         f"          - {_yaml_string(launcher.as_posix())}\n"
         '          - "--tool-profile"\n'
-        f"          - {_yaml_string(args.tool_profile)}\n"
+        f"          - {_yaml_string(tool_profile)}\n"
         '          - "--host-name"\n'
         '          - "deepseek_harness"\n'
-        "        failOnStartupError: false\n"
+        f"{extra_args}"
+        "        failOnStartupError: true\n"
     )
     (output / "cordis.patch.yml").write_text(patch, encoding="utf-8")
+    return output
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--python", required=True)
+    parser.add_argument("--output", required=True)
+    parser.add_argument(
+        "--tool-profile",
+        choices=["full", "compact", "minimal", "workflow"],
+        default="workflow",
+    )
+    args = parser.parse_args()
+    try:
+        output = materialize_plugin(
+            args.output,
+            python=args.python,
+            tool_profile=args.tool_profile,
+        )
+    except (FileExistsError, FileNotFoundError) as exc:
+        raise SystemExit(str(exc)) from exc
     print(output)
     return 0
 

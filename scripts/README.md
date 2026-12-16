@@ -20,6 +20,7 @@
 |---|---|---|
 | Runtime / 服务 | `api_worker.py` | 独立运行异步排板 worker |
 | Runtime / 服务 | `run_local_runtime.py` | 启动本地 StoneBot MCP Runtime |
+| Runtime / 服务 | `setup_dsh_profile.py` | 安装仅开放 StoneBot MCP 的 DeepSeek Harness 本地 profile |
 | Runtime / 服务 | `run_license_service.py` | 启动许可服务 |
 | Runtime / 服务 | `remote_mcp_worker.py` | 隔离执行一次租户级 MCP 工具调用 |
 | Runtime / 服务 | `run_dev.ps1` | 开发环境启动脚本 |
@@ -36,7 +37,7 @@
 | 业务工具 | `slab_pattern_library.py` | 管理项目级人造石图案库 |
 | 业务工具 | `split_numbered_dxf_by_material.py` | 按材料拆分原位编号 DXF |
 | 验证与基准 | `benchmark.py` | 运行读图/排板金标准 benchmark |
-| 验证与基准 | `check_mcp_conformance.py` | 校验 full/compact/minimal 与远程 MCP 业务一致性 |
+| 验证与基准 | `check_mcp_conformance.py` | 校验 full/compact/workflow/minimal 与远程 MCP 业务一致性 |
 | 验证与基准 | `check_output_cases.py` | 对 `output/` 历史案例做回归检查 |
 | 验证与基准 | `check_parallel.py` | 检查本机排板多进程可用性 |
 | 验证与基准 | `check_llm.py` | 检查 LLM 环境配置是否可用 |

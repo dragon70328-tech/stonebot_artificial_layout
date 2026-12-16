@@ -1,6 +1,6 @@
 {
   "adapter_id": "kimi-code-stonebot-artificial-stone-layout",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "harness": "kimi_code",
   "transport": "mcp_stdio",
   "requested_tool_profile": "compact",

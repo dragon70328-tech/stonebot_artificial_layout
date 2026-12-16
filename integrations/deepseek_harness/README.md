@@ -1,75 +1,94 @@
 # DeepSeek Harness Adapter
 
-This adapter uses the same Stonebot MCP server and business service as Codex.
-It does not contain a second reading or nesting engine.
+StoneBot 通过同一个 MCP Server 接入 Codex 与 DeepSeek Harness，不维护第二套
+读图或排板实现。DSH 使用固定的 `workflow` 工具档，模型只负责理解需求、调用
+StoneBot 工具、汇报结果并等待人工确认。
 
-## Preferred integration
+## 推荐安装
 
-1. Configure the current DeepSeek Harness to launch:
+在仓库根目录执行：
 
-   ```text
-   python -X utf8 -m src.mcp_server --tool-profile compact
-   ```
+```powershell
+python -X utf8 scripts\setup_dsh_profile.py `
+  --profile-name stonebot `
+  --python .\.venv\Scripts\python.exe `
+  --data-root C:\path\to\stonebot-data
+```
 
-   with the repository root as the working directory.
+然后启动：
 
-2. The DSH bundle registers `dsh_plugin/prompts/stonebot.md` automatically.
-   Other Hosts can load the same file as their persistent Stonebot instruction.
+```powershell
+dsh --profile stonebot
+```
 
-3. Set:
+安装器会生成一个自包含 profile：
 
-   ```text
-   STONEBOT_TOOL_PROFILE=compact
-   STONEBOT_MCP_DATA_ROOT=<isolated plugin data directory>
-   ```
+- 注册 `dsh-stonebot-artificial-stone-layout` 插件；
+- 启动 `--tool-profile workflow`；
+- 将默认 Agent 预设切换为 `stonebot`，不暴露终端、文件读写、网页、技能或
+  子代理工具；
+- 使用 `failOnStartupError: true`，MCP 启动失败时不会带着无工具状态继续；
+- 默认模型路由沿用当前账号登录的 `deepseek-account`，可在 profile 的
+  `cordis.patch.yml` 中调整。
 
-4. Verify that the Harness exposes all tools listed in
-   `agent_contract.json` and can consume newline-delimited JSON-RPC over stdio.
+使用 `--mode headless` 可生成一次性的 headless profile，但 DSH 的 account
+provider 只允许在受信任的本地 Web 会话中使用；无界面环境需要自行配置 API key。
 
-## Fallback integration
+## 两种固定业务闭环
 
-If the installed Harness does not support MCP:
+普通审图与排板：
 
-1. Export OpenAI-compatible tools:
+```text
+stonebot_start_job
+  -> drawing gate：用户确认
+  -> stonebot_advance_until_gate（省略 gate，由服务端推断）
+  -> nesting gate：用户确认
+  -> stonebot_choose_output_directory
+  -> stonebot_advance_until_gate（final）
+```
 
-   ```powershell
-   python -X utf8 -m src.agent_contract `
-     --profile compact `
-     --format openai-tools `
-     --output output\deepseek_tools.json
-   ```
+RIVA / 规格组提取：
 
-2. Add an adapter process which maps DeepSeek function calls to the same
-   `PluginJobService` methods used by the MCP server.
+```text
+stonebot_extract_spec_groups(preview_only=true)
+  -> 用户确认 preview_digest
+  -> stonebot_extract_spec_groups(
+       preview_only=false,
+       confirmed_preview_digest=...,
+       output_path=用户选择目录下的文件
+     )
+  -> 原位 DXF 写出与回读验证
+```
 
-3. Do not duplicate prompts or workflow rules. Read the generated contract and
-   attach `dsh_plugin/prompts/stonebot.md` to the Harness conversation.
+`workflow` 工具档只包含上述闭环所需的 8 个工具；高级纠正、重排和制造诊断工具
+留给 Codex 或 `compact` / `full` 工具档。
 
-The current DeepSeek Harness plugin format has been verified against the
-installed version. `adapter.json` remains the Harness-neutral source for that
-packaging layer.
+## 人工验收记录
 
-## Local verification
+2026-12-16 使用本机 DSH Web 会话与 `DeepSeek-V4.1-Flash / High` 完成：
 
-Verified on 2026-10-29 against DeepSeek Harness Desktop 0.2.1-rc.3:
+- DSH 默认预设显示为 `stonebot`，组合配置中没有终端、文件编辑或网页工具；
+- 模型通过 MCP 调用 `stonebot_extract_spec_groups` 预览 RIVA 私有图纸；
+- 预览返回 `51` 组、`153` 个面板几何、`ST-1: 17`、`ST-2: 34`、问题 `0`，
+  `preview_digest = 57eaad62a189a656c6d7784f80db46a374c3f00eb2d352889911b30c867f8196`；
+- 模型停下等待确认；第二次调用沿用相同参数与摘要后写出 `AC1027` 原位 DXF；
+- 回读结果 `readback_verified=true`，源图 SHA-256 未变化；
+- 该预览摘要与本地 benchmark / Codex 共用 Core 的结果完全一致。
+- 另以 `雪花白洗手台（小利）1.8.dxf` 完成普通审图/排板闭环：6 板件、4 孔洞、
+  1 张 3200×1600 大板、出材率 18.3%、校验错误 0、`stage=completed`，模型全程
+  仅调用 `workflow` 工具。
 
-- the local plugin bundle loaded into the desktop profile;
-- the plugin detail page showed `@deepseek-ai/dsh-mcp-client` running as
-  `mcp-stonebot`;
-- a new DeepSeek conversation listed the declared `compact` profile tools;
-- the model called `stonebot_list_jobs`, which returned `ok: true`,
-  `total: 0`, and an empty job list without reading any files.
-- the model called `stonebot_analyze_drawing` on a real Chinese-path DXF and
-  returned 6 panels, 4 holes, 0 audit issues and the `audited` human gate.
-- plugin `0.2.3+` blocks automatic numbering when text labels exist but no
-  panel receives an original number, preventing arbitrary closed frames from
-  being reported as audited panels.
-- plugin `0.2.4` registers natural-language StoneBot instructions directly in
-  DSH and allows successful structured results whose optional `error` value is
-  absent or null.
+完整记录见 [dsh-riva-acceptance-2026-12-16.md](../../docs/dsh-riva-acceptance-2026-12-16.md)。
 
-The sandboxed development environment could not use DSH's normal pnpm installer
-because the existing pnpm store could not be hard-linked. The local test was
-therefore installed by copying the dependency-free bundle into the profile and
-registering it in `dependencies` and `dsh.profile.bundles`. Normal distribution
-should still use the DSH plugin manager rather than manual profile edits.
+## 模板插件
+
+`dsh_plugin/` 是仓库内可分发模板。若只需为当前机器生成插件包：
+
+```powershell
+python -X utf8 integrations\deepseek_harness\make_local_plugin.py `
+  --python .\.venv\Scripts\python.exe `
+  --output output\dsh_plugin_local
+```
+
+模板中带 `!!js process.env...` 的路径由 DSH 运行时解析；本机自动安装优先使用
+上面的 `setup_dsh_profile.py`。

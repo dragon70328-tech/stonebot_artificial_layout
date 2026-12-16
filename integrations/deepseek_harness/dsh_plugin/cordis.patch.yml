@@ -1,7 +1,28 @@
 # DSH loads the host's MCP client as a normal Cordis plugin row. The Stonebot
 # launcher remains outside DSH so Python and CAD dependencies can be upgraded
 # independently from the Harness.
+- id: agent-preset-registry
+  name: "@deepseek-ai/dsh-agent-preset-registry"
+  config:
+    default: stonebot
 - insert:
+    - id: preset-stonebot
+      name: "@deepseek-ai/dsh-agent-preset"
+      config:
+        id: stonebot
+        order: 0
+        plugins:
+          - id: persona
+            name: "@deepseek-ai/dsh-persona"
+            config:
+              prefix: >-
+                你是 StoneBot 人造石加工助手。所有 DXF 识别、规格组提取、
+                排板和交付只能通过 StoneBot MCP 工具完成；不得读写本地文件、
+                执行终端命令、修改代码或绕过 StoneBot 的确认门。
+          - id: latest-reminder
+            name: "@deepseek-ai/dsh-latest-reminder"
+          - id: tool-ask-user
+            name: "@deepseek-ai/dsh-tool-ask-user"
     - id: stonebot-agent-extension
       name: "dsh-stonebot-artificial-stone-layout"
     - id: mcp-stonebot
@@ -15,7 +36,7 @@
           - "utf8"
           - !!js process.env.STONEBOT_LAUNCHER
           - "--tool-profile"
-          - "compact"
+          - "workflow"
           - "--host-name"
           - "deepseek_harness"
-        failOnStartupError: false
+        failOnStartupError: true

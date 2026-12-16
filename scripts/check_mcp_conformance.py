@@ -90,14 +90,15 @@ def _gate(
     call,
     request_id: int,
     job_id: str,
-    gate: str,
+    gate: str | None,
     output_directory: str | None = None,
 ) -> dict[str, Any]:
     arguments = {
         "job_id": job_id,
-        "gate": gate,
         "decision": "confirm",
     }
+    if gate is not None:
+        arguments["gate"] = gate
     if output_directory is not None:
         arguments["output_directory"] = output_directory
     return _structured(
@@ -126,33 +127,50 @@ def _run_direct(profile: str, root: Path) -> dict[str, Any]:
             }
         )
 
-    analyzed = _structured(
-        call(
-            next_id,
-            "stonebot_analyze_drawing",
-            {"dxf_path": str(source), "project_id": "conformance"},
+    nesting = {
+        "width_mm": 1000,
+        "height_mm": 800,
+        "thickness_mm": 20,
+        "process": "bridge",
+        "kerf_mm": 3,
+        "profile": "min_sheets",
+        "quick": True,
+        "budget": 0,
+    }
+    guided = profile == "workflow"
+    if guided:
+        analyzed = _structured(
+            call(
+                next_id,
+                "stonebot_start_job",
+                {
+                    "dxf_path": str(source),
+                    "project_id": "conformance",
+                    "nesting": nesting,
+                },
+            )
         )
-    )
-    job_id = analyzed["job_id"]
-    _structured(
-        call(
-            next_id + 1,
-            "stonebot_configure_nesting",
-            {
-                "job_id": job_id,
-                "width_mm": 1000,
-                "height_mm": 800,
-                "thickness_mm": 20,
-                "process": "bridge",
-                "kerf_mm": 3,
-                "profile": "min_sheets",
-                "quick": True,
-                "budget": 0,
-            },
+        job_id = analyzed["job_id"]
+        nested = _gate(call, next_id + 1, job_id, None)
+        validated = _gate(call, next_id + 2, job_id, None)
+    else:
+        analyzed = _structured(
+            call(
+                next_id,
+                "stonebot_analyze_drawing",
+                {"dxf_path": str(source), "project_id": "conformance"},
+            )
         )
-    )
-    nested = _gate(call, next_id + 2, job_id, "drawing")
-    validated = _gate(call, next_id + 3, job_id, "nesting")
+        job_id = analyzed["job_id"]
+        _structured(
+            call(
+                next_id + 1,
+                "stonebot_configure_nesting",
+                {"job_id": job_id, **nesting},
+            )
+        )
+        nested = _gate(call, next_id + 2, job_id, "drawing")
+        validated = _gate(call, next_id + 3, job_id, "nesting")
     delivery = root / "delivery"
     delivery.mkdir(parents=True)
     completed = _gate(
@@ -226,34 +244,27 @@ def _run_remote(root: Path) -> dict[str, Any]:
             analyzed = _structured(
                 call(
                     2,
-                    "stonebot_analyze_drawing",
+                    "stonebot_start_job",
                     {
                         "dxf_path": dxf_uri,
                         "project_id": "conformance",
+                        "nesting": {
+                            "width_mm": 1000,
+                            "height_mm": 800,
+                            "thickness_mm": 20,
+                            "process": "bridge",
+                            "kerf_mm": 3,
+                            "profile": "min_sheets",
+                            "quick": True,
+                            "budget": 0,
+                        },
                     },
                 )
             )
             job_id = analyzed["job_id"]
-            _structured(
-                call(
-                    3,
-                    "stonebot_configure_nesting",
-                    {
-                        "job_id": job_id,
-                        "width_mm": 1000,
-                        "height_mm": 800,
-                        "thickness_mm": 20,
-                        "process": "bridge",
-                        "kerf_mm": 3,
-                        "profile": "min_sheets",
-                        "quick": True,
-                        "budget": 0,
-                    },
-                )
-            )
-            nested = _gate(call, 4, job_id, "drawing")
-            validated = _gate(call, 5, job_id, "nesting")
-            completed = _gate(call, 6, job_id, "final", "delivery")
+            nested = _gate(call, 3, job_id, None)
+            validated = _gate(call, 4, job_id, None)
+            completed = _gate(call, 5, job_id, None, "delivery")
             return _business_signature(
                 analyzed,
                 nested,
@@ -356,19 +367,24 @@ def _check_dsh_adapter() -> dict[str, Any]:
     command = list(adapter.get("command") or [])
     ok = (
         adapter.get("transport") == "mcp_stdio"
-        and adapter.get("requested_tool_profile") == "compact"
+        and adapter.get("requested_tool_profile") == "workflow"
         and adapter.get("version") == plugin_manifest.get("version")
         and "src.mcp_server" in command
-        and "compact" in command
+        and "workflow" in command
         and adapter.get("fallback", {}).get("gate_tool")
         == "stonebot_advance_until_gate"
         and prompt_path.is_file()
         and "用户不需要知道 MCP" in prompt
         and "按桥切机排" in prompt
+        and "stonebot_start_job" in prompt
+        and "stonebot_extract_spec_groups" in prompt
         and "systemPrompt.section" in plugin_source
         and "stonebot-agent-extension" in plugin_patch
         and "--host-name" in plugin_patch
         and "deepseek_harness" in plugin_patch
+        and "default: stonebot" in plugin_patch
+        and "workflow" in plugin_patch
+        and adapter.get("acceptance", {}).get("host_ui_verified") is True
     )
     return {
         "ok": ok,
@@ -376,6 +392,9 @@ def _check_dsh_adapter() -> dict[str, Any]:
         "tool_profile": adapter.get("requested_tool_profile"),
         "automatic_system_prompt": "systemPrompt.section" in plugin_source,
         "natural_language_prompt": prompt_path.is_file(),
+        "host_ui_verified": adapter.get("acceptance", {}).get(
+            "host_ui_verified"
+        ),
     }
 
 
@@ -499,12 +518,13 @@ def run_conformance() -> dict[str, Any]:
         root = Path(temporary)
         cases = {
             "codex_full": _run_direct("full", root / "codex"),
-            "dsh_compact": _run_direct("compact", root / "dsh"),
+            "compact": _run_direct("compact", root / "compact"),
+            "dsh_workflow": _run_direct("workflow", root / "dsh"),
             "remote_minimal": _run_remote(root / "remote"),
         }
         host_adapters = {
             "codex_launcher_minimal": _check_codex_launcher(root),
-            "dsh_adapter_compact": _check_dsh_adapter(),
+            "dsh_adapter_workflow": _check_dsh_adapter(),
             "claude_code_config_compact": _check_stdio_host_adapter(
                 root,
                 "claude_code",

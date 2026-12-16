@@ -25,6 +25,7 @@ from src.plugin_protocol import (
 TOOL_PROFILES: dict[str, list[str]] = {
     "full": [
         "stonebot_analyze_drawing",
+        "stonebot_start_job",
         "stonebot_extract_spec_groups",
         "stonebot_configure_nesting",
         "stonebot_list_drawing_issues",
@@ -59,6 +60,7 @@ TOOL_PROFILES: dict[str, list[str]] = {
     ],
     "compact": [
         "stonebot_analyze_drawing",
+        "stonebot_start_job",
         "stonebot_extract_spec_groups",
         "stonebot_configure_nesting",
         "stonebot_list_drawing_issues",
@@ -90,6 +92,7 @@ TOOL_PROFILES: dict[str, list[str]] = {
     ],
     "minimal": [
         "stonebot_analyze_drawing",
+        "stonebot_start_job",
         "stonebot_configure_nesting",
         "stonebot_list_drawing_issues",
         "stonebot_list_correction_targets",
@@ -103,6 +106,16 @@ TOOL_PROFILES: dict[str, list[str]] = {
         "stonebot_export_capability_gap",
         "stonebot_cancel_job",
     ],
+    "workflow": [
+        "stonebot_start_job",
+        "stonebot_advance_until_gate",
+        "stonebot_job_status",
+        "stonebot_choose_output_directory",
+        "stonebot_export_capability_gap",
+        "stonebot_cancel_job",
+        "stonebot_extract_spec_groups",
+        "stonebot_get_agent_contract",
+    ],
 }
 
 _PROFILE_RECOMMENDATIONS = {
@@ -114,6 +127,10 @@ _PROFILE_RECOMMENDATIONS = {
     "minimal": (
         "A weak model or highly constrained Harness that should advance "
         "one explicit human gate at a time"
+    ),
+    "workflow": (
+        "Non-Codex or lower-complexity models that must run a fixed guided "
+        "workflow without seeing low-level correction or manufacturing tools"
     ),
 }
 
@@ -221,6 +238,11 @@ def agent_contract(profile: str = "full") -> dict[str, Any]:
                     "requires_user_selected_output_directory": True,
                 },
             ],
+            "start_tools": {
+                "audit_nest": "stonebot_start_job",
+                "contained_spec_groups": "stonebot_extract_spec_groups",
+            },
+            "guided_gate_tool": "stonebot_advance_until_gate",
         },
         "modes": {
             "host_driven": (
@@ -228,8 +250,10 @@ def agent_contract(profile: str = "full") -> dict[str, Any]:
                 "next_actions returned by Stonebot."
             ),
             "service_driven": (
-                "A weaker Harness uses compact tools; Stonebot executes one "
-                "deterministic transition per explicit gate decision."
+                "A weaker Harness uses the workflow profile: start_job "
+                "validates recognition and nesting parameters together, and "
+                "Stonebot executes one deterministic transition per explicit "
+                "gate decision."
             ),
         },
         "policies": {
@@ -252,6 +276,7 @@ def agent_contract(profile: str = "full") -> dict[str, Any]:
             "word_report_requires_user_request": True,
             "internal_staging_is_not_delivery": True,
             "geometry_transport": "plugin_internal_only",
+            "guided_profile": "workflow",
         },
         "context_limits": {
             "pagination_default": 50,

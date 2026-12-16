@@ -106,6 +106,21 @@ from src.workflow_session import WorkflowSession, WorkflowStage
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 _SAFE_ID = re.compile(r"[^A-Za-z0-9._-]+")
+_GATE_BY_STAGE = {
+    WorkflowStage.AUDITED.value: "drawing",
+    WorkflowStage.NESTED_REPORTED.value: "nesting",
+    WorkflowStage.POSTPROCESS_CONFIRMED.value: "final",
+}
+_NEXT_ACTION_BY_STAGE = {
+    WorkflowStage.AUDITED.value: "stonebot_advance_until_gate",
+    WorkflowStage.NESTED_REPORTED.value: "stonebot_advance_until_gate",
+    WorkflowStage.POSTPROCESS_CONFIRMED.value: (
+        "stonebot_choose_output_directory"
+    ),
+    WorkflowStage.BLOCKED.value: "stonebot_job_status",
+    WorkflowStage.CANCELLED.value: "stonebot_job_status",
+    WorkflowStage.COMPLETED.value: "stonebot_job_status",
+}
 
 
 class StonebotProtocolError(RuntimeError):
@@ -142,6 +157,22 @@ def _utc_now() -> str:
 def _safe_id(value: str, fallback: str) -> str:
     safe = _SAFE_ID.sub("_", value).strip("._")
     return safe or fallback
+
+
+def _guided_state_fields(
+    stage: str,
+    *,
+    nesting_configured: bool = True,
+) -> dict[str, Any]:
+    """Return the one pending human gate and the unique next tool."""
+    next_action = _NEXT_ACTION_BY_STAGE.get(stage)
+    if stage == WorkflowStage.AUDITED.value and not nesting_configured:
+        next_action = "stonebot_configure_nesting"
+    return {
+        "workflow": "audit_nest",
+        "current_gate": _GATE_BY_STAGE.get(stage),
+        "next_action": next_action,
+    }
 
 
 class PluginJobService:
@@ -289,6 +320,87 @@ class PluginJobService:
         runtime.run_next()
         self._sync_manifest(job_id, runtime)
         return self._public_state(runtime, manifest)
+
+    def start_job(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Validate configuration and start one guided audit/nest job."""
+        raw_nesting = args.get("nesting")
+        if not isinstance(raw_nesting, dict):
+            raise StonebotProtocolError(
+                "NESTING_CONFIG_REQUIRED",
+                "stonebot_start_job 必须提供完整 nesting 配置对象。",
+                details={"required": ["width_mm", "height_mm", "process"]},
+                allowed_actions=["stonebot_start_job"],
+            )
+        missing = [
+            key
+            for key in ("width_mm", "height_mm", "process")
+            if raw_nesting.get(key) in (None, "")
+        ]
+        if missing:
+            raise StonebotProtocolError(
+                "NESTING_CONFIG_INCOMPLETE",
+                "nesting 配置缺少必填字段: " + ", ".join(missing),
+                details={"missing": missing},
+                allowed_actions=["stonebot_start_job"],
+            )
+        try:
+            normalized_nesting = self._normalize_nesting_config(raw_nesting)
+            profile = self._build_profile(normalized_nesting)
+            self._build_sheet_spec(normalized_nesting)
+            self._build_process_policy(normalized_nesting, profile)
+        except StonebotProtocolError:
+            raise
+        except (KeyError, TypeError, ValueError) as exc:
+            raise StonebotProtocolError(
+                "INVALID_NESTING_CONFIG",
+                f"nesting 配置无效: {exc}",
+                allowed_actions=["stonebot_start_job"],
+            ) from exc
+
+        analysis_args = {
+            key: args[key]
+            for key in (
+                "dxf_path",
+                "tenant_id",
+                "project_id",
+                "cold_start",
+                "use_template",
+            )
+            if key in args
+        }
+        analyzed = self.analyze_drawing(analysis_args)
+        job_id = str(analyzed.get("job_id") or "").strip()
+        if not job_id:
+            return analyzed
+        if not analyzed.get("ok") or analyzed.get("blocked"):
+            analyzed.update(
+                {
+                    "workflow": "audit_nest",
+                    "started_with": "stonebot_start_job",
+                }
+            )
+            return analyzed
+        try:
+            state = self.configure_nesting(
+                {"job_id": job_id, **raw_nesting}
+            )
+        except Exception:
+            try:
+                self.cancel_job(
+                    {"job_id": job_id, "reason": "启动参数校验失败"}
+                )
+            except Exception:  # noqa: BLE001 - preserve original error
+                pass
+            raise
+        state.update(
+            {
+                "started_with": "stonebot_start_job",
+                "current_gate": "drawing",
+                "next_action": "stonebot_advance_until_gate",
+                "nesting_arguments": normalized_nesting,
+            }
+        )
+        return state
 
     def _capability_gap_store(self, tenant_id: str) -> CapabilityGapStore:
         safe_tenant = _safe_id(tenant_id, "default")
@@ -1616,18 +1728,42 @@ class PluginJobService:
         return state
 
     def advance_until_gate(self, args: dict[str, Any]) -> dict[str, Any]:
-        """Compact-profile command using one explicit human gate decision."""
-        gate = str(args.get("gate") or "").strip().casefold()
+        """Guided command using one explicit human gate decision."""
+        job_id = self._require_job_id(args)
+        runtime, _manifest = self._runtime_and_manifest(job_id)
+        stage = runtime.session.current_stage
+        pending_gate = _GATE_BY_STAGE.get(stage)
+        requested_gate = str(args.get("gate") or "").strip().casefold()
         handlers = {
             "drawing": self.confirm_drawing,
             "nesting": self.confirm_nesting,
             "final": self.finalize_job,
         }
+        gate = requested_gate or pending_gate or ""
         handler = handlers.get(gate)
         if handler is None:
             raise StonebotProtocolError(
                 "INVALID_GATE",
                 "gate 必须是 drawing、nesting 或 final。",
+                allowed_actions=["stonebot_job_status"],
+            )
+        if pending_gate is None:
+            raise StonebotProtocolError(
+                "NO_PENDING_GATE",
+                f"当前阶段 {stage} 没有待确认的人工门。",
+                details={"stage": stage},
+                allowed_actions=["stonebot_job_status"],
+            )
+        if requested_gate and requested_gate != pending_gate:
+            raise StonebotProtocolError(
+                "GATE_STAGE_MISMATCH",
+                f"当前阶段 {stage} 只能确认 {pending_gate} 门，"
+                f"不能确认 {requested_gate} 门。",
+                details={
+                    "stage": stage,
+                    "expected_gate": pending_gate,
+                    "provided_gate": requested_gate,
+                },
                 allowed_actions=["stonebot_job_status"],
             )
         return handler(
@@ -1807,6 +1943,12 @@ class PluginJobService:
             "schema_version": SCHEMA_VERSION,
             "job_id": job_id,
             "stage": manifest.get("stage"),
+            **_guided_state_fields(
+                str(manifest.get("stage") or ""),
+                nesting_configured=bool(
+                    manifest.get("nesting_configured")
+                ),
+            ),
             "confirmation_required": manifest.get("stage") in {
                 WorkflowStage.AUDITED.value,
                 WorkflowStage.NESTED_REPORTED.value,
@@ -2821,6 +2963,12 @@ class PluginJobService:
             "schema_version": SCHEMA_VERSION,
             "job_id": runtime.session.session_id,
             "stage": stage,
+            **_guided_state_fields(
+                str(getattr(stage, "value", stage)),
+                nesting_configured=bool(
+                    manifest.get("nesting_configured")
+                ),
+            ),
             "completed": status.get("completed", False),
             "blocked": status.get("blocked", False),
             "confirmation_required": status.get(

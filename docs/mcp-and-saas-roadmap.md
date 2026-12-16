@@ -36,7 +36,7 @@ MCP 工具契约直接调用内部实现。
 ### MCP v1 剩余门禁
 
 1. Claude Code、Kimi Code 在真实 Host UI 中执行共享黄金用例；
-2. Codex 与 DSH 真实 Host UI 的人工验收仍保留为发布步骤；
+2. Codex 与 DSH 的普通审图/排板完整 Host UI 黄金用例仍保留为发布步骤；
 3. 评估是否将 REST/MCP 运行时载荷也从独立目录迁移到统一对象存储；
 
 已完成：stdin/stdout 之外的远程 `/mcp` 会话、多租户认证、租户绑定、
@@ -48,6 +48,11 @@ DSH 适配声明检查、Claude Code/Kimi Code 的 stdio 配置与共享启动�
 以及 REST/MCP 统一任务列表、状态、确认、修正、取消和
 产物下载控制面。REST/MCP 的新旧任务元数据现在统一写入
 `unified_jobs.sqlite3`，运行载荷通过 `state_path` 兼容引用。
+
+2026-12-16 新增 `workflow` 工具档和 `stonebot_start_job`，并通过 DSH Web
+真实 Host UI 完成 RIVA `LH+BUH` 规格组预览、人工确认、原位 DXF 写出和回读
+验证；模型只获得固定 MCP 工具，默认预设不开放终端、文件、网页或子代理。
+详见 `docs/dsh-riva-acceptance-2026-12-16.md`。
 
 满足以上门禁后，MCP 才能称为 v1 完成。
 

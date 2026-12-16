@@ -119,7 +119,7 @@ def test_remote_mcp_initializes_tenant_session(remote_client):
 
     assert response.status_code == 200
     tools = response.json()["result"]["tools"]
-    assert len(tools) == 13
+    assert len(tools) == 14
     assert any(
         tool["name"] == "stonebot_advance_until_gate"
         for tool in tools

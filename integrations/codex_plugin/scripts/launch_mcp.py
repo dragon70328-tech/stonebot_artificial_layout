@@ -20,7 +20,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--tool-profile",
-        choices=["full", "compact", "minimal"],
+        choices=["full", "compact", "minimal", "workflow"],
         default=os.environ.get("STONEBOT_TOOL_PROFILE", "full"),
     )
     args = parser.parse_args()

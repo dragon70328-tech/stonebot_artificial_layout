@@ -35,7 +35,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--tool-profile",
-        choices=["full", "compact", "minimal"],
+        choices=["full", "compact", "minimal", "workflow"],
         default=os.environ.get("STONEBOT_TOOL_PROFILE", "compact"),
     )
     parser.add_argument(

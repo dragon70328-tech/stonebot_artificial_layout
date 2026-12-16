@@ -28,6 +28,7 @@ _TENANT_SCOPED_METHODS = {
     "review_profile_patch",
     "reject_profile_patch",
     "rollback_profile_override",
+    "start_job",
 }
 REMOTE_INPUT_URI = "stonebot://remote-input/"
 REMOTE_ARTIFACT_URI = "stonebot://remote-artifacts/"

@@ -28,6 +28,16 @@ class FakeService:
             "dxf_path": args["dxf_path"],
         }
 
+    def start_job(self, args):
+        return {
+            "ok": True,
+            "job_id": "job-guided",
+            "workflow": "audit_nest",
+            "stage": "audited",
+            "current_gate": "drawing",
+            "next_action": "stonebot_advance_until_gate",
+        }
+
     def list_jobs(self, args):
         return {"ok": True, "total": 1, "jobs": [{"job_id": "job-1"}]}
 
@@ -122,7 +132,7 @@ def test_dsh_plugin_exposes_localized_product_name():
         (plugin_root / "package.json").read_text(encoding="utf-8")
     )
 
-    assert manifest["version"] == "0.2.4"
+    assert manifest["version"] == "0.2.5"
     assert "locale" in manifest["files"]
     assert "prompts" in manifest["files"]
     assert "systemPrompt" in (
@@ -131,6 +141,13 @@ def test_dsh_plugin_exposes_localized_product_name():
     assert "stonebot-agent-extension" in (
         plugin_root / "cordis.patch.yml"
     ).read_text(encoding="utf-8")
+    patch = (plugin_root / "cordis.patch.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "workflow" in patch
+    assert "default: stonebot" in patch
+    assert "tool-pwsh" not in patch
+    assert "tool-fs" not in patch
     prompt = (
         plugin_root / "prompts" / "stonebot.md"
     ).read_text(encoding="utf-8")
@@ -202,6 +219,34 @@ def test_mcp_tool_call_returns_text_and_structured_content():
     assert json.loads(result["content"][0]["text"]) == (
         result["structuredContent"]
     )
+
+
+def test_mcp_dispatches_guided_start_job():
+    server = MCPServer(FakeService(), tool_profile="workflow")
+    response = server.handle(
+        {
+            "jsonrpc": "2.0",
+            "id": 35,
+            "method": "tools/call",
+            "params": {
+                "name": "stonebot_start_job",
+                "arguments": {
+                    "dxf_path": "demo.dxf",
+                    "nesting": {
+                        "width_mm": 3200,
+                        "height_mm": 1600,
+                        "process": "bridge",
+                        "kerf_mm": 5,
+                    },
+                },
+            },
+        }
+    )
+
+    result = response["result"]
+    assert result["isError"] is False
+    assert result["structuredContent"]["current_gate"] == "drawing"
+
 
 
 def test_mcp_dispatches_artificial_stone_texture_tool():
@@ -506,7 +551,28 @@ def test_tool_contract_has_output_schema_and_stable_digest():
     error_schema = definitions[0]["outputSchema"]["properties"]["error"]
     assert {"type": "null"} in error_schema["anyOf"]
     assert contract["contract_digest"] == tool_contract_digest("minimal")
-    assert set(contract["tool_profiles"]) == {"full", "compact", "minimal"}
+    assert set(contract["tool_profiles"]) == {
+        "full",
+        "compact",
+        "minimal",
+        "workflow",
+    }
+
+
+def test_workflow_profile_exposes_only_guided_business_tools():
+    server = MCPServer(FakeService(), tool_profile="workflow")
+    listed = server.handle(
+        {"jsonrpc": "2.0", "id": 36, "method": "tools/list", "params": {}}
+    )
+    names = {tool["name"] for tool in listed["result"]["tools"]}
+
+    assert names == set(TOOL_PROFILES["workflow"])
+    assert "stonebot_start_job" in names
+    assert "stonebot_advance_until_gate" in names
+    assert "stonebot_extract_spec_groups" in names
+    assert "stonebot_job_status" in names
+    assert "stonebot_configure_nesting" not in names
+    assert "stonebot_correct_drawing" not in names
 
 
 def test_agent_contract_resource_is_harness_neutral():

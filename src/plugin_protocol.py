@@ -11,9 +11,9 @@ from __future__ import annotations
 from typing import Any
 
 
-PLUGIN_VERSION = "0.2.4"
+PLUGIN_VERSION = "0.2.5"
 SCHEMA_VERSION = "0.1.0"
-MCP_CONTRACT_VERSION = "0.2.2"
+MCP_CONTRACT_VERSION = "0.2.3"
 MCP_PROTOCOL_VERSION = "2025-06-18"
 
 COMMON_TOOL_OUTPUT_SCHEMA: dict[str, Any] = {
@@ -88,6 +88,192 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "use_template": {"type": "boolean", "default": False},
             },
             ["dxf_path"],
+        ),
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "stonebot_start_job",
+        "description": (
+            "Guided workflow entry for lower-complexity models. Validates "
+            "the complete nesting configuration, reads and audits the DXF, "
+            "then stores the nesting parameters in one deterministic call. "
+            "It stops at the drawing confirmation gate and never confirms or "
+            "writes final deliverables by itself."
+        ),
+        "inputSchema": _object_schema(
+            {
+                "dxf_path": {"type": "string", "minLength": 1},
+                "tenant_id": {"type": "string", "default": "default"},
+                "project_id": {"type": "string"},
+                "cold_start": {"type": "boolean", "default": False},
+                "use_template": {"type": "boolean", "default": False},
+                "nesting": {
+                    "type": "object",
+                    "additionalProperties": True,
+                    "description": (
+                        "Complete stonebot_configure_nesting parameters, "
+                        "including width_mm, height_mm and process."
+                    ),
+                    "properties": {
+                        "width_mm": {
+                            "type": "number",
+                            "exclusiveMinimum": 0,
+                        },
+                        "height_mm": {
+                            "type": "number",
+                            "exclusiveMinimum": 0,
+                        },
+                        "thickness_mm": {
+                            "type": "number",
+                            "exclusiveMinimum": 0,
+                            "default": 20,
+                        },
+                        "process": {
+                            "type": "string",
+                            "enum": ["bridge", "waterjet", "laser"],
+                        },
+                        "kerf_mm": {
+                            "type": "number",
+                            "minimum": 0,
+                            "default": 0,
+                        },
+                        "circular_saw_diameter_mm": {
+                            "type": "number",
+                            "exclusiveMinimum": 0,
+                        },
+                        "saw_plunge_extra_mm": {
+                            "type": "number",
+                            "minimum": 0,
+                            "default": 2,
+                        },
+                        "saw_safety_margin_mm": {
+                            "type": "number",
+                            "minimum": 0,
+                            "default": 0,
+                        },
+                        "profile": {
+                            "type": "string",
+                            "enum": [
+                                "textured",
+                                "min_sheets",
+                                "balanced",
+                                "quick",
+                                "waterjet",
+                                "laser",
+                            ],
+                        },
+                        "rotation_degrees": {
+                            "type": "array",
+                            "items": {"type": "number"},
+                        },
+                        "free_rotation": {
+                            "type": "boolean",
+                            "default": False,
+                        },
+                        "min_gap": {"type": "number", "minimum": 0},
+                        "usable_width_mm": {
+                            "type": "number",
+                            "exclusiveMinimum": 0,
+                        },
+                        "usable_height_mm": {
+                            "type": "number",
+                            "exclusiveMinimum": 0,
+                        },
+                        "oversize_enabled": {
+                            "type": "boolean",
+                            "default": False,
+                        },
+                        "oversize_mode": {
+                            "type": "string",
+                            "enum": ["total", "per_side"],
+                            "default": "total",
+                        },
+                        "oversize_width_mm": {
+                            "type": "number",
+                            "minimum": 0,
+                            "default": 0,
+                        },
+                        "oversize_height_mm": {
+                            "type": "number",
+                            "minimum": 0,
+                            "default": 0,
+                        },
+                        "allow_shared_edge": {
+                            "type": "boolean",
+                            "default": True,
+                        },
+                        "group_mode": {
+                            "type": ["string", "null"],
+                            "enum": ["one_set_per_sheet", None],
+                        },
+                        "slide_to_edge": {
+                            "type": "boolean",
+                            "default": True,
+                        },
+                        "align_edges": {
+                            "type": "boolean",
+                            "default": True,
+                        },
+                        "first_part_left_edge": {
+                            "type": "boolean",
+                            "default": False,
+                        },
+                        "trials": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "default": 1,
+                        },
+                        "seed": {"type": "integer", "default": 0},
+                        "budget": {"type": "number", "minimum": 0},
+                        "quick": {"type": "boolean", "default": True},
+                        "certified": {
+                            "type": "boolean",
+                            "default": False,
+                        },
+                        "pairing": {
+                            "type": "boolean",
+                            "default": False,
+                        },
+                        "beam": {
+                            "type": "boolean",
+                            "default": True,
+                        },
+                        "beam_width": {
+                            "type": "integer",
+                            "minimum": 1,
+                        },
+                        "compress": {
+                            "type": "boolean",
+                            "default": True,
+                        },
+                        "rect_fast": {
+                            "type": "boolean",
+                            "default": True,
+                        },
+                        "low_fill_rework": {
+                            "type": "boolean",
+                            "default": False,
+                        },
+                        "low_fill_threshold": {
+                            "type": "number",
+                            "exclusiveMinimum": 0,
+                            "maximum": 1,
+                            "default": 0.6,
+                        },
+                        "candidate_mode": {
+                            "type": "string",
+                            "enum": ["bbox", "nfp_lite"],
+                            "default": "bbox",
+                        },
+                    },
+                },
+            },
+            ["dxf_path", "nesting"],
         ),
         "annotations": {
             "readOnlyHint": False,
@@ -760,9 +946,11 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "stonebot_advance_until_gate",
         "description": (
-            "Compact-profile wrapper for one explicit human confirmation. "
-            "Using the requested gate, it runs the same deterministic action "
-            "as the corresponding confirm tool and stops at the next gate."
+            "Guided-workflow command for one explicit human confirmation. "
+            "Omit gate to let Stonebot infer the only pending gate from the "
+            "current stage; an explicit mismatch is rejected. It runs the "
+            "same deterministic action as the corresponding confirm tool and "
+            "stops at the next gate."
         ),
         "inputSchema": _object_schema(
             {
@@ -770,12 +958,16 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "gate": {
                     "type": "string",
                     "enum": ["drawing", "nesting", "final"],
+                    "description": (
+                        "Optional compatibility override. Omit it in guided "
+                        "workflows so Stonebot derives the pending gate."
+                    ),
                 },
                 "decision": _decision(),
                 "output_directory": {"type": "string"},
                 "overwrite": {"type": "boolean", "default": False},
             },
-            ["job_id", "gate", "decision"],
+            ["job_id", "decision"],
         ),
         "annotations": {
             "readOnlyHint": False,
@@ -795,7 +987,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             {
                 "profile": {
                     "type": "string",
-                    "enum": ["full", "compact"],
+                    "enum": ["full", "compact", "minimal", "workflow"],
                     "default": "full",
                 }
             }

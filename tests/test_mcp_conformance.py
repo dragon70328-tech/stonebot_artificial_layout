@@ -8,20 +8,27 @@ def test_mcp_business_results_match_across_profiles_and_remote_transport():
     assert result["mismatches"] == {}
     assert set(result["cases"]) == {
         "codex_full",
-        "dsh_compact",
+        "compact",
+        "dsh_workflow",
         "remote_minimal",
     }
     assert result["host_adapters"]["codex_launcher_minimal"]["ok"] is True
-    assert result["host_adapters"]["dsh_adapter_compact"]["ok"] is True
+    assert result["host_adapters"]["dsh_adapter_workflow"]["ok"] is True
     assert (
-        result["host_adapters"]["dsh_adapter_compact"][
+        result["host_adapters"]["dsh_adapter_workflow"][
             "automatic_system_prompt"
         ]
         is True
     )
     assert (
-        result["host_adapters"]["dsh_adapter_compact"][
+        result["host_adapters"]["dsh_adapter_workflow"][
             "natural_language_prompt"
+        ]
+        is True
+    )
+    assert (
+        result["host_adapters"]["dsh_adapter_workflow"][
+            "host_ui_verified"
         ]
         is True
     )
