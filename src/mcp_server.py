@@ -241,6 +241,9 @@ class MCPServer:
             "stonebot_export_task_capsule": (
                 self.service.export_task_capsule
             ),
+            "stonebot_export_capability_gap": (
+                self.service.export_capability_gap
+            ),
             "stonebot_import_task_capsule": (
                 self.service.import_task_capsule
             ),

@@ -147,4 +147,5 @@ class CapabilityGap(Contract):
     evidence: list[EvidenceRecord] = Field(default_factory=list)
     input_digest: str | None = None
     next_actions: list[str] = Field(default_factory=list)
+    metadata: dict[str, Any] = Field(default_factory=dict)
     created_at: datetime = Field(default_factory=_utc_now)

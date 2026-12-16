@@ -47,11 +47,11 @@ Agent 和模型负责理解意图、选择受约束动作和解释结果；业�
 | 规格组 | `SpecGroup`、`SpecGroupMember`、`SpecGroupExtraction` | `src/spec_group_contracts.py` |
 | 确认 | `ConfirmedDrawing` | `src/contracts.py`、`src/confirmed_drawing.py` |
 | 排板 | `SheetSpec`、`ProcessPolicy`、`CircularSawPolicy`、`NestingRequest`、`NestingRevision` | `src/nesting_contracts.py`、`src/nesting_revisions.py` |
-| 产物 | `ArtifactRecord` | `src/ontology_contracts.py`、`src/artifact_store.py` |
+| 产物 | `ArtifactRecord` | `src/ontology_contracts.py`、`src/artifact_lineage.py`、`src/artifact_store.py` |
 | 决策 | `Decision` | `src/ontology_contracts.py` |
 | 证据 | `EvidenceRecord`、`DrawingIssue` | `src/ontology_contracts.py`、`src/contracts.py` |
 | 学习 | `RecognitionFeedback`、`CandidateSnapshot`、`ProfilePatch` | `src/recognition_contracts.py`、`src/plugin_service.py` |
-| 能力 | `CapabilityDescriptor`、`CapabilityGap` | `src/ontology_contracts.py`、`src/capability_registry.py` |
+| 能力 | `CapabilityDescriptor`、`CapabilityGap` | `src/ontology_contracts.py`、`src/capability_registry.py`、`src/capability_gap_store.py` |
 
 ## 4. 关系模型
 
@@ -167,6 +167,19 @@ uploaded
 - 失败码包括 `ambiguous_profile`、`unsupported_drawing_family`、
   `capability_not_available`、`invalid_geometry` 等。
 
+当前可执行闭环（细节见 `docs/capability-gap-loop.md`）：
+
+- `ambiguous_profile` 在创建生产 Job 之前阻塞，同时持久化租户隔离的
+  `CapabilityGap`；文件位于
+  `{mcp_data_root}/tenants/{tenant}/capability_gaps/{gap_id}/`；
+- `gap.json` 保存失败码、输入摘要、候选画像排名/分数和指纹证据；
+  `reproduction.json` 保存候选画像完整配置、运行环境与离线复现步骤；
+- `stonebot_export_capability_gap` 把 `gap.json`、`reproduction.json` 和原始
+  DXF 打成带逐文件 SHA-256 与 manifest digest 的纯数据 ZIP，供离线 Codex
+  在隔离工作区复现；
+- 复现包不包含可执行代码，生产 Runtime 不消费包内代码，也不自动激活画像或
+  策略；只有通过测试并经过人工批准、签名发布后的版本化能力才能进入 Runtime。
+
 ## 9. 验收与里程碑
 
 ### A1 最小核心本体（当前基线）
@@ -200,11 +213,18 @@ uploaded
 当前进度：
 
 - `src/artifact_lineage.py` 提供 `artifact_record_from_file`、
-  `artifact_record_from_ref` 和 `ArtifactLineageGraph`；
+  `artifact_record_from_ref`、`ArtifactLineageGraph` 和原子快照写出；
 - 支持祖先/后代追踪、缺失父引用检测、循环检测、文件存在性与 SHA-256
   摘要漂移检测；
-- 尚未把血缘图接入所有 Runtime 写盘点和回退指针，当前为可独立测试的
-  Core 基础模块。
+- `src/runtime_lineage.py` 统一把源图、编号 DXF、修正产物、确认图纸、排板
+  revision、最终排板 DXF、报告和检查文件写入不可变内容寻址副本；`AgentRuntime`
+  只负责调用记录器，自动生成父子边、活动 revision 指针与
+  `artifact_lineage.json` 快照；
+- `WorkflowSession` 持久化 `artifact_lineage`，兼容未包含该字段的旧会话；
+- 任务胶囊导出会携带血缘副本，导入后既重映射 `session.artifacts` 和上下文
+  路径，也重映射血缘路径，并在恢复后执行文件摘要校验；
+- 尚未接入 HTTP 纹理/复核与 PluginService 纹理/布局传播/修锯/Word 等扩展写盘点，
+  统一 job-key 缓存也仍待实现。
 
 ### A4 垂直切片与 Golden Harness
 
@@ -237,7 +257,8 @@ uploaded
   默认仍只交付原位 DXF。
 - `scripts/benchmark.py` 已支持 `kind="spec_group"`；合成用例进入默认
   benchmark，RIVA `LH+BUH` / `BUH` 私有真实图纸用例进入注册表并在样本缺失时
-  skipped，不把私有图纸放入 Git。
+  skipped，不把私有图纸放入 Git；公共严格模式不会因私有样本缺失误报失败，
+  显式设置 `STONEBOT_REQUIRE_PRIVATE_FIXTURES=1` 才要求私有样本必须存在。
 - 尚待补充 RIVA 真实图纸在不同 Host UI 中的人工验收记录。
 
 ## 10. 非目标

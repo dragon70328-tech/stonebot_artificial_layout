@@ -19,6 +19,9 @@ from src.agent_cli import (
 )
 from src.agent_loop import AgentLoop, AgentLoopResult
 from src.ai_planning import ToolCall
+from src.artifact_lineage import (
+    ArtifactLineageGraph,
+)
 from src.artifact_store import ArtifactStore
 from src.correction_contracts import CorrectionPlan
 from src.drawing_corrections import build_correction_context
@@ -27,8 +30,10 @@ from src.recognition_contracts import FeedbackScope
 from src.recognition_feedback import record_confirmation_feedback
 from src.recognition_memory import load_recognition_memory
 from src.recognition_model import load_recognition_model
+from src.runtime_lineage import record_runtime_artifact_lineage
 from src.nesting_contracts import ProcessPolicy, SheetSpec
 from src.object_store import ObjectStore
+from src.ontology_contracts import ArtifactRecord
 from src.session_store import SqliteWorkflowSessionStore, WorkflowSessionStore
 from src.tool_handlers import build_tool_handlers
 from src.units import UnitSystem
@@ -162,6 +167,18 @@ class AgentRuntime:
         ).rstrip("/")
         self.store = session_store or WorkflowSessionStore(self.output_dir)
         self.artifact_store = ArtifactStore(self.output_dir / "artifacts")
+        self.lineage_store = ArtifactStore(
+            Path(self.output_dir).resolve() / "artifacts" / "lineage"
+        )
+        self.lineage_snapshot_path = (
+            Path(self.output_dir) / "artifacts" / "artifact_lineage.json"
+        )
+        self.lineage_validation: dict[str, Any] = {
+            "ok": True,
+            "record_count": len(self.session.artifact_lineage),
+            "errors": [],
+        }
+        self.lineage_sync_errors: list[dict[str, Any]] = []
         self.provider = build_agent_plan_provider(provider_name)
         tool_timeout_s = float(
             os.environ.get("STONEBOT_TOOL_TIMEOUT_S", "1800")
@@ -627,6 +644,47 @@ class AgentRuntime:
                         }
                     )
             self.session.artifacts[key] = artifact
+        self._update_artifact_lineage()
+
+    def _update_artifact_lineage(self) -> None:
+        """Record canonical output copies and their provenance edges."""
+        self.lineage_validation, self.lineage_sync_errors = (
+            record_runtime_artifact_lineage(
+                session=self.session,
+                context=self.context,
+                dxf_path=self.dxf_path,
+                project_id=self.project_id,
+                lineage_store=self.lineage_store,
+                snapshot_path=self.lineage_snapshot_path,
+            )
+        )
+
+    def validate_artifact_lineage(
+        self,
+        *,
+        verify_files: bool = True,
+    ) -> dict[str, Any]:
+        """Deep-validate persisted lineage on demand."""
+        records = [
+            ArtifactRecord.model_validate(raw)
+            for raw in self.session.artifact_lineage
+        ]
+        report = ArtifactLineageGraph(records).validate(
+            verify_files=verify_files
+        )
+        self.lineage_validation = report
+        return {
+            **report,
+            "snapshot_path": (
+                str(self.lineage_snapshot_path)
+                if self.lineage_snapshot_path.is_file()
+                else None
+            ),
+            "active_revision_id": self.context.active_revision_id,
+            "postprocess_revision_id": (
+                self.context.postprocess_revision_id
+            ),
+        }
 
     def status(self) -> dict[str, Any]:
         snapshot = self.context.snapshot()
@@ -643,6 +701,19 @@ class AgentRuntime:
             "artifacts": snapshot["artifacts"],
             "session_artifacts": self.session.artifacts,
             "artifact_sync_errors": list(self.artifact_sync_errors),
+            "lineage_sync_errors": list(self.lineage_sync_errors),
+            "artifact_lineage": {
+                **self.lineage_validation,
+                "snapshot_path": (
+                    str(self.lineage_snapshot_path)
+                    if self.lineage_snapshot_path.is_file()
+                    else None
+                ),
+                "active_revision_id": self.context.active_revision_id,
+                "postprocess_revision_id": (
+                    self.context.postprocess_revision_id
+                ),
+            },
             "correction_context": build_correction_context(self.context),
             "error": self.last_error,
             "session": self.session.to_dict(),

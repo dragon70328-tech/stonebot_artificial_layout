@@ -13,7 +13,7 @@ from typing import Any
 
 PLUGIN_VERSION = "0.2.4"
 SCHEMA_VERSION = "0.1.0"
-MCP_CONTRACT_VERSION = "0.2.1"
+MCP_CONTRACT_VERSION = "0.2.2"
 MCP_PROTOCOL_VERSION = "2025-06-18"
 
 COMMON_TOOL_OUTPUT_SCHEMA: dict[str, Any] = {
@@ -983,6 +983,36 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 },
             },
             ["job_id", "destination"],
+        ),
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "stonebot_export_capability_gap",
+        "description": (
+            "Export a blocked capability gap recorded by a structured error "
+            "(for example ambiguous_profile) as a checksum-verified, "
+            "code-free reproduction bundle. The bundle contains the gap "
+            "evidence, candidate configuration and original DXF for offline "
+            "development. It never modifies production code or state."
+        ),
+        "inputSchema": _object_schema(
+            {
+                "gap_id": {"type": "string", "minLength": 1},
+                "destination": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": (
+                        "Output path for the reproduction bundle ZIP."
+                    ),
+                },
+                "overwrite": {"type": "boolean", "default": False},
+            },
+            ["gap_id", "destination"],
         ),
         "annotations": {
             "readOnlyHint": False,

@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import uuid
+from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -21,6 +22,13 @@ from typing import Any, Callable
 from src.agent_contract import agent_contract
 from src.agent_loop import AgentLoopResult
 from src.agent_runtime import AgentRuntime
+from src.capability_gap_store import (
+    CapabilityGapError,
+    CapabilityGapStore,
+    build_development_environment,
+    capability_gap_id,
+    file_sha256,
+)
 from src.constraints import PROFILE_MIN_SHEETS, PROFILES
 from src.correction_contracts import CorrectionPlan
 from src.drawing_corrections import build_correction_context
@@ -36,6 +44,11 @@ from src.nesting_contracts import (
     ProcessPolicy,
     SheetSpec,
 )
+from src.ontology_contracts import (
+    CapabilityGap,
+    EvidenceRecord,
+    FailureCode,
+)
 from src.plugin_context import (
     context_snapshot as build_context_snapshot,
     save_context_snapshot,
@@ -47,7 +60,12 @@ from src.plugin_delivery import (
     export_word_report,
     resolve_output_directory,
 )
-from src.plugin_protocol import PLUGIN_VERSION, SCHEMA_VERSION, next_actions
+from src.plugin_protocol import (
+    MCP_CONTRACT_VERSION,
+    PLUGIN_VERSION,
+    SCHEMA_VERSION,
+    next_actions,
+)
 from src.layout_adjustment import propagate_adjusted_layout
 from src.licensing import (
     LicenseGuard,
@@ -184,6 +202,9 @@ class PluginJobService:
             ),
         )
         if override is None:
+            fingerprint: dict[str, Any] | None = None
+            profiles = []
+            ranked = []
             try:
                 fingerprint = analyze_drawing(dxf_path)
                 profiles = load_profiles(
@@ -197,11 +218,40 @@ class PluginJobService:
             except Exception:  # noqa: BLE001 - preflight is fail-open
                 ambiguity = None
             if ambiguity is not None:
+                details = dict(ambiguity.details)
+                try:
+                    recorded = self._record_ambiguous_profile_gap(
+                        dxf_path=dxf_path,
+                        tenant_id=tenant_id,
+                        project_id=project_id,
+                        fingerprint=fingerprint,
+                        profiles=profiles,
+                        ranked=ranked,
+                        ambiguity=ambiguity,
+                    )
+                    details.update(
+                        {
+                            "gap_id": recorded.gap_id,
+                            "capability_gap": recorded.model_dump(
+                                mode="json"
+                            ),
+                            "reproduction_bundle_action": (
+                                "stonebot_export_capability_gap"
+                            ),
+                        }
+                    )
+                except Exception as exc:  # noqa: BLE001 - never mask ambiguity
+                    details["capability_gap_record_error"] = (
+                        f"{type(exc).__name__}: {exc}"
+                    )
                 raise StonebotProtocolError(
                     "ambiguous_profile",
                     str(ambiguity),
-                    details=ambiguity.details,
-                    allowed_actions=["stonebot_analyze_drawing"],
+                    details=details,
+                    allowed_actions=[
+                        "stonebot_analyze_drawing",
+                        "stonebot_export_capability_gap",
+                    ],
                 )
         job_id = f"stonebot-{uuid.uuid4().hex}"
         output_dir = self.jobs_root / job_id / "run"
@@ -239,6 +289,198 @@ class PluginJobService:
         runtime.run_next()
         self._sync_manifest(job_id, runtime)
         return self._public_state(runtime, manifest)
+
+    def _capability_gap_store(self, tenant_id: str) -> CapabilityGapStore:
+        safe_tenant = _safe_id(tenant_id, "default")
+        return CapabilityGapStore(
+            self.data_root
+            / "tenants"
+            / safe_tenant
+            / "capability_gaps"
+        )
+
+    def _record_ambiguous_profile_gap(
+        self,
+        *,
+        dxf_path: Path,
+        tenant_id: str,
+        project_id: str,
+        fingerprint: dict[str, Any] | None,
+        profiles: list[Any],
+        ranked: list[tuple[Any, float]],
+        ambiguity: Any,
+    ) -> CapabilityGap:
+        input_digest = file_sha256(dxf_path)
+        profile_by_name = {
+            str(profile.name): (index, profile, score)
+            for index, (profile, score) in enumerate(ranked)
+        }
+        fallback_profiles = {
+            str(profile.name): profile for profile in profiles
+        }
+        candidate_profiles: list[dict[str, Any]] = []
+        for candidate in ambiguity.candidates:
+            name = str(candidate["profile"])
+            ranked_item = profile_by_name.get(name)
+            profile = (
+                ranked_item[1]
+                if ranked_item is not None
+                else fallback_profiles.get(name)
+            )
+            candidate_profiles.append(
+                {
+                    "name": name,
+                    "version": (
+                        str(getattr(profile, "version", "") or "")
+                    ),
+                    "rank": (
+                        ranked_item[0] + 1
+                        if ranked_item is not None
+                        else None
+                    ),
+                    "score": candidate["score"],
+                    "fingerprint_similarity": candidate[
+                        "fingerprint_similarity"
+                    ],
+                    "profile": (
+                        asdict(profile) if profile is not None else None
+                    ),
+                }
+            )
+        safe_fingerprint = {
+            key: value
+            for key, value in (fingerprint or {}).items()
+            if key != "path"
+        }
+        evidence = EvidenceRecord(
+            evidence_id="ev-profile-ambiguity",
+            kind="profile_ambiguity",
+            description=str(ambiguity),
+            metadata={
+                "candidates": list(ambiguity.candidates),
+                "score_margin": float(ambiguity.margin),
+                "fingerprint": safe_fingerprint,
+            },
+        )
+        failure_code = FailureCode.AMBIGUOUS_PROFILE.value
+        gap_id = capability_gap_id(
+            failure_code,
+            input_digest,
+            [evidence],
+            candidate_profiles=candidate_profiles,
+        )
+        gap = CapabilityGap(
+            gap_id=gap_id,
+            drawing_id=f"drawing-{input_digest[:16]}",
+            failure_code=FailureCode.AMBIGUOUS_PROFILE,
+            message=str(ambiguity),
+            capability_kind="profile",
+            evidence=[evidence],
+            input_digest=input_digest,
+            next_actions=[
+                "inspect_candidate_profiles",
+                "export_reproduction_bundle",
+                "resolve_ambiguity_in_isolated_development",
+                "validate_and_publish_versioned_capability",
+            ],
+            metadata={
+                "tenant_id": tenant_id,
+                "project_id": project_id,
+                "candidate_profiles": [
+                    {
+                        "name": item["name"],
+                        "version": item["version"],
+                        "score": item["score"],
+                        "fingerprint_similarity": item[
+                            "fingerprint_similarity"
+                        ],
+                    }
+                    for item in candidate_profiles
+                ],
+                "export_tool": "stonebot_export_capability_gap",
+            },
+        )
+        environment = {
+            **build_development_environment(),
+            "plugin_version": PLUGIN_VERSION,
+            "mcp_contract_version": MCP_CONTRACT_VERSION,
+        }
+        store = self._capability_gap_store(tenant_id)
+        recorded = store.record_gap(
+            gap,
+            source_path=dxf_path,
+            candidate_profiles=candidate_profiles,
+            environment=environment,
+            reproduction_steps=[
+                "在隔离开发工作区解包 reproduction bundle，不修改生产 Runtime。",
+                "使用 input DXF 与 candidate_profiles 重现 ambiguous_profile。",
+                "优先补充画像指纹或规则；确需代码能力时实现版本化策略并增加金标准。",
+                "通过契约、回归、扰动与影子回放后，经人工批准发布能力包。",
+            ],
+        )
+        return recorded["gap"]
+
+    def export_capability_gap(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Export one recorded blocking gap as a code-free reproduction bundle."""
+        gap_id = str(args.get("gap_id") or "").strip()
+        if not gap_id:
+            raise StonebotProtocolError(
+                "CAPABILITY_GAP_ID_REQUIRED",
+                "导出能力缺口前必须提供 gap_id。",
+                allowed_actions=["stonebot_analyze_drawing"],
+            )
+        raw_destination = str(
+            args.get("destination") or args.get("bundle_path") or ""
+        ).strip()
+        if not raw_destination:
+            raise StonebotProtocolError(
+                "CAPABILITY_GAP_DESTINATION_REQUIRED",
+                "导出能力缺口必须提供 destination。",
+                allowed_actions=["stonebot_export_capability_gap"],
+            )
+        tenant_id = str(args.get("tenant_id") or "default")
+        store = self._capability_gap_store(tenant_id)
+        try:
+            exported = store.export_bundle(
+                gap_id,
+                raw_destination,
+                overwrite=bool(args.get("overwrite", False)),
+            )
+        except FileExistsError as exc:
+            raise StonebotProtocolError(
+                "CAPABILITY_GAP_BUNDLE_EXISTS",
+                f"复现包已存在: {exc}",
+                details={
+                    "gap_id": gap_id,
+                    "destination": raw_destination,
+                },
+                allowed_actions=["stonebot_export_capability_gap"],
+            ) from exc
+        except FileNotFoundError as exc:
+            if not store.gap_path(gap_id).exists():
+                code = "CAPABILITY_GAP_NOT_FOUND"
+                message = f"能力缺口记录不存在: {gap_id}"
+            else:
+                code = "CAPABILITY_GAP_SOURCE_MISSING"
+                message = f"能力缺口的原始图纸不存在: {exc}"
+            raise StonebotProtocolError(
+                code,
+                message,
+                details={"gap_id": gap_id},
+                allowed_actions=["stonebot_analyze_drawing"],
+            ) from exc
+        except CapabilityGapError as exc:
+            raise StonebotProtocolError(
+                "CAPABILITY_GAP_EXPORT_FAILED",
+                str(exc),
+                details={"gap_id": gap_id},
+                allowed_actions=["stonebot_analyze_drawing"],
+            ) from exc
+        return {
+            "ok": True,
+            **exported,
+            "next_actions": ["stonebot_analyze_drawing"],
+        }
 
     def extract_spec_groups(self, args: dict[str, Any]) -> dict[str, Any]:
         """Preview or write a contained specification-group extraction DXF."""
@@ -1703,6 +1945,22 @@ class PluginJobService:
                 f"nesting_revision_{_safe_id(revision_id, 'revision')}",
                 runtime.context.nesting_revision_paths.get(revision_id),
             )
+        for correction in runtime.context.correction_history or []:
+            revision = correction.get("revision")
+            if revision is None:
+                continue
+            add_file(
+                f"numbered_dxf_r{int(revision)}",
+                correction.get("artifact_path"),
+            )
+            add_file(
+                f"correction_diff_r{int(revision)}",
+                correction.get("diff_artifact_path"),
+            )
+            add_file(
+                f"recognition_feedback_r{int(revision)}",
+                correction.get("feedback_artifact_path"),
+            )
         for role, raw_path in (
             (manifest.get("delivery") or {}).get("artifacts") or {}
         ).items():
@@ -1712,6 +1970,28 @@ class PluginJobService:
             manifest.get("texture_package") or {}
         ).items():
             add_file(f"texture_{_safe_id(str(role), 'artifact')}", raw_path)
+
+        # Canonical lineage copies can be distinct from the mutable display
+        # paths above.  Reuse an existing role when the bytes are the same
+        # file; otherwise ship the immutable copy under a deterministic role.
+        exported_by_path = {
+            Path(path).expanduser().resolve(): role
+            for role, path in files.items()
+        }
+        for raw_record in runtime.session.artifact_lineage:
+            raw_path = raw_record.get("path")
+            artifact_id = str(raw_record.get("artifact_id") or "")
+            if not raw_path or not artifact_id:
+                continue
+            candidate = Path(str(raw_path)).expanduser()
+            if not candidate.is_file():
+                continue
+            resolved = candidate.resolve()
+            if resolved in exported_by_path:
+                continue
+            role = f"lineage_{_safe_id(artifact_id, 'artifact')}"
+            files[role] = resolved
+            exported_by_path[resolved] = role
 
         capsule_path = create_task_capsule(
             destination,
@@ -1818,6 +2098,23 @@ class PluginJobService:
                 new_path = imported.files.get(role)
                 if old_path and new_path:
                     replacements[str(old_path)] = new_path
+            for correction in context_payload.get(
+                "correction_history"
+            ) or []:
+                revision = correction.get("revision")
+                if revision is None:
+                    continue
+                for field, role_prefix in (
+                    ("artifact_path", "numbered_dxf"),
+                    ("diff_artifact_path", "correction_diff"),
+                    ("feedback_artifact_path", "recognition_feedback"),
+                ):
+                    old_path = correction.get(field)
+                    new_path = imported.files.get(
+                        f"{role_prefix}_r{int(revision)}"
+                    )
+                    if old_path and new_path:
+                        replacements[str(old_path)] = new_path
 
             confirmed = context_payload.get("confirmed_drawing") or {}
             if (
@@ -1861,6 +2158,30 @@ class PluginJobService:
                 new_path = imported.files.get(capsule_role)
                 if old_path and new_path:
                     replacements[str(old_path)] = new_path
+            for raw_record in session_payload.get(
+                "artifact_lineage"
+            ) or []:
+                old_path = raw_record.get("path")
+                artifact_id = str(
+                    raw_record.get("artifact_id") or ""
+                )
+                if not old_path or not artifact_id:
+                    continue
+                new_path = imported.files.get(
+                    f"lineage_{_safe_id(artifact_id, 'artifact')}"
+                )
+                if new_path:
+                    replacements[str(old_path)] = new_path
+                else:
+                    # Source and confirmed/revision files share an existing
+                    # capsule role; add a resolved-path alias for them.
+                    resolved_old = str(Path(str(old_path)).expanduser().resolve())
+                    for known_old, known_new in list(replacements.items()):
+                        if str(
+                            Path(str(known_old)).expanduser().resolve()
+                        ) == resolved_old:
+                            replacements[str(old_path)] = known_new
+                            break
 
             local_manifest = remap_json_paths(
                 manifest_payload,
@@ -1869,6 +2190,9 @@ class PluginJobService:
             local_context = remap_json_paths(
                 context_payload,
                 replacements,
+            )
+            local_session = WorkflowSession.from_dict(
+                remap_json_paths(session.to_dict(), replacements)
             )
             local_manifest["job_id"] = job_id
             local_manifest["dxf_path"] = str(input_path)
@@ -1889,12 +2213,19 @@ class PluginJobService:
                 json.dumps(local_context, ensure_ascii=False),
                 encoding="utf-8",
             )
-            WorkflowSessionStore(output_dir).save(session)
+            WorkflowSessionStore(output_dir).save(local_session)
             self._manifests[job_id] = local_manifest
             self._jobs.pop(job_id, None)
             runtime, manifest = self._runtime_and_manifest(job_id)
+            lineage_validation = runtime.validate_artifact_lineage()
+            if not lineage_validation["ok"]:
+                raise ValueError(
+                    "artifact lineage invalid after import: "
+                    + "; ".join(lineage_validation["errors"])
+                )
             state = self._public_state(runtime, manifest)
             state["imported_capsule"] = local_manifest["imported_capsule"]
+            state["imported_artifact_lineage"] = lineage_validation
             return state
         except StonebotProtocolError:
             shutil.rmtree(job_dir, ignore_errors=True)

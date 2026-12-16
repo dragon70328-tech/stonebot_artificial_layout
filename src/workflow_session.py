@@ -90,6 +90,9 @@ class WorkflowSession:
     stage: WorkflowStage = WorkflowStage.UPLOADED
     history: list[StageRecord] = field(default_factory=list)
     artifacts: dict[str, Any] = field(default_factory=dict)
+    # Canonical ArtifactRecord payloads.  Optional on older JSON sessions so
+    # adding lineage never invalidates sessions written before ontology A3.
+    artifact_lineage: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def current_stage(self) -> str:
@@ -219,6 +222,7 @@ class WorkflowSession:
             "current_stage": self.current_stage,
             "history": [record.to_dict() for record in self.history],
             "artifacts": self.artifacts,
+            "artifact_lineage": self.artifact_lineage,
         }
 
     @classmethod
@@ -231,6 +235,11 @@ class WorkflowSession:
                 for record in data.get("history", [])
             ],
             artifacts=dict(data.get("artifacts") or {}),
+            artifact_lineage=[
+                dict(record)
+                for record in (data.get("artifact_lineage") or [])
+                if isinstance(record, dict)
+            ],
         )
         return session
 

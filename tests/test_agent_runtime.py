@@ -1,6 +1,11 @@
+import json
+from pathlib import Path
+
 from src.agent_runtime import AgentRuntime
 from src.constraints import PROFILE_MIN_SHEETS
+from src.artifact_lineage import ArtifactLineageGraph
 from src.object_store import LocalObjectStore
+from src.ontology_contracts import ArtifactRecord
 from src.units import UnitSystem
 from src.workflow_session import WorkflowSession, WorkflowStage
 
@@ -109,6 +114,61 @@ def test_agent_runtime_records_existing_artifacts(tmp_path, monkeypatch):
     assert ref["path"] == str(artifact_path)
     assert ref["digest"]
     assert "session_artifacts" in runtime.status()
+
+
+def test_agent_runtime_persists_immutable_lineage_across_overwrite(
+    tmp_path, monkeypatch
+):
+    runtime = _make_runtime(tmp_path, monkeypatch)
+    source = tmp_path / "demo.dxf"
+    source.write_bytes(b"source-v1")
+    numbered = tmp_path / "numbered.dxf"
+    numbered.write_bytes(b"numbered-v1")
+    runtime.dxf_path = source
+    runtime.context.dxf_path = str(source)
+    runtime.context.numbered_dxf_path = numbered
+
+    runtime._record_artifacts()
+
+    status = runtime.status()
+    assert status["artifact_lineage"]["ok"] is True
+    assert runtime.lineage_sync_errors == []
+    first_records = [
+        ArtifactRecord.model_validate(item)
+        for item in runtime.session.artifact_lineage
+    ]
+    first_numbered = next(
+        record
+        for record in first_records
+        if record.metadata.get("logical_key") == "numbered_dxf"
+    )
+    assert Path(first_numbered.path).read_bytes() == b"numbered-v1"
+    assert Path(first_numbered.path) != numbered
+
+    numbered.write_bytes(b"numbered-v2")
+    runtime._record_artifacts()
+
+    records = [
+        ArtifactRecord.model_validate(item)
+        for item in runtime.session.artifact_lineage
+    ]
+    assert len(records) == 3
+    second_numbered = next(
+        record
+        for record in records
+        if record.metadata.get("logical_key") == "numbered_dxf"
+        and record.artifact_id != first_numbered.artifact_id
+    )
+    assert first_numbered.artifact_id in second_numbered.parent_artifact_ids
+    assert Path(first_numbered.path).read_bytes() == b"numbered-v1"
+    assert Path(second_numbered.path).read_bytes() == b"numbered-v2"
+    assert runtime.validate_artifact_lineage()["ok"] is True
+    snapshot = json.loads(
+        runtime.lineage_snapshot_path.read_text(encoding="utf-8")
+    )
+    assert snapshot["validation"]["ok"] is True
+    assert snapshot["pointers"]["numbered_dxf"] == second_numbered.artifact_id
+    assert ArtifactLineageGraph(records).validate()["ok"] is True
 
 
 def test_agent_runtime_records_object_key_for_artifact(tmp_path, monkeypatch):

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from pathlib import Path
+import json
+import zipfile
 
 import ezdxf
 import pytest
@@ -14,6 +16,7 @@ from src.drawing_profile import (
 )
 from src.mcp_server import MCPServer
 from src.plugin_service import PluginJobService, StonebotProtocolError
+from src.capability_gap_store import inspect_capability_gap_bundle
 from src.spec_group_extraction import (
     ContainedSpecGroupConfig,
     extract_contained_spec_groups_from_doc,
@@ -119,6 +122,32 @@ def test_plugin_service_blocks_ambiguous_profile_before_creating_job(
         "beta",
     ]
     assert list(service.jobs_root.glob("*/manifest.json")) == []
+    gap = exc.value.details["capability_gap"]
+    assert gap["failure_code"] == "ambiguous_profile"
+    assert gap["capability_kind"] == "profile"
+    assert gap["input_digest"]
+    assert exc.value.details["gap_id"] == gap["gap_id"]
+    assert "stonebot_export_capability_gap" in exc.value.allowed_actions
+
+    bundle = tmp_path / "ambiguous-repro.zip"
+    exported = service.export_capability_gap(
+        {
+            "gap_id": gap["gap_id"],
+            "destination": str(bundle),
+        }
+    )
+    assert exported["ok"] is True
+    assert inspect_capability_gap_bundle(bundle)["gap_id"] == gap["gap_id"]
+    with zipfile.ZipFile(bundle) as archive:
+        reproduction = json.loads(
+            archive.read("reproduction.json").decode("utf-8")
+        )
+        bundle_names = archive.namelist()
+    assert "gap.json" in bundle_names
+    assert [item["name"] for item in reproduction["candidate_profiles"]] == [
+        "alpha",
+        "beta",
+    ]
 
 
 def test_mcp_returns_structured_ambiguous_profile_error(
@@ -162,6 +191,9 @@ def test_mcp_returns_structured_ambiguous_profile_error(
         "ambiguous_profile"
     )
     assert result["structuredContent"]["error"]["details"]["candidates"]
+    assert result["structuredContent"]["error"]["details"]["capability_gap"][
+        "failure_code"
+    ] == "ambiguous_profile"
 
 
 def test_riva_spec_group_strategy_does_not_require_handle_identity(tmp_path):

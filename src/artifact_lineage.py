@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import os
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
 from src.artifact_store import ArtifactRef
 from src.ontology_contracts import ArtifactRecord
+
+LINEAGE_SNAPSHOT_SCHEMA_VERSION = "0.1.0"
 
 
 def _file_sha256(path: Path) -> str:
@@ -229,3 +234,46 @@ class ArtifactLineageGraph:
             "ancestors": sorted(self.ancestors(artifact_id)),
             "descendants": sorted(self.descendants(artifact_id)),
         }
+
+
+def write_artifact_lineage_snapshot(
+    snapshot_path: str | Path,
+    graph: ArtifactLineageGraph,
+    *,
+    job_id: str | None = None,
+    pointers: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Validate and atomically persist a portable lineage snapshot.
+
+    File verification is deliberately part of writing the snapshot: a
+    snapshot that already disagrees with the bytes on disk must be visible as
+    invalid rather than becoming trusted history on the next restart.
+    """
+    validation = graph.validate(verify_files=True)
+    payload = {
+        "schema_version": LINEAGE_SNAPSHOT_SCHEMA_VERSION,
+        "job_id": job_id,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "pointers": dict(pointers or {}),
+        "validation": validation,
+        "records": [
+            record.model_dump(mode="json")
+            for record in sorted(
+                graph.records(),
+                key=lambda item: item.artifact_id,
+            )
+        ],
+    }
+    destination = Path(snapshot_path)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = destination.with_suffix(destination.suffix + ".tmp")
+    try:
+        temporary.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        os.replace(temporary, destination)
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise
+    return validation

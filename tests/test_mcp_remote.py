@@ -33,6 +33,9 @@ class FakePluginService:
     def extract_spec_groups(self, args):
         return {"ok": True, "received": args}
 
+    def export_capability_gap(self, args):
+        return {"ok": True, "received": args}
+
 
 def _scope(tmp_path: Path, tenants=None):
     tenant_root = tmp_path / "tenants" / "acme"
@@ -136,6 +139,30 @@ def test_remote_scope_binds_spec_group_output_path(tmp_path):
             {
                 "dxf_path": scope.remote_input_uri(source),
                 "output_path": str(tmp_path / "outside.dxf"),
+            }
+        )
+
+
+def test_remote_scope_binds_capability_gap_export_to_tenant(tmp_path):
+    scope = _scope(tmp_path)
+
+    result = scope.export_capability_gap(
+        {
+            "gap_id": "gap-123",
+            "destination": "diagnostics/gap-123.zip",
+        }
+    )
+
+    assert result["received"]["tenant_id"] == "acme"
+    assert result["received"]["gap_id"] == "gap-123"
+    assert result["received"]["destination"] == (
+        "stonebot://remote-artifacts/diagnostics/gap-123.zip"
+    )
+    with pytest.raises(StonebotProtocolError, match="受控输出目录"):
+        scope.export_capability_gap(
+            {
+                "gap_id": "gap-123",
+                "destination": str(tmp_path / "outside.zip"),
             }
         )
 

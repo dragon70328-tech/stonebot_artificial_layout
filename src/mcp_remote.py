@@ -21,6 +21,7 @@ _OUTPUT_FILE_KEYS = {"destination", "output_path", "report_path"}
 _TENANT_SCOPED_METHODS = {
     "accept_profile_patch",
     "analyze_drawing",
+    "export_capability_gap",
     "list_profile_overrides",
     "list_profile_patches",
     "list_jobs",

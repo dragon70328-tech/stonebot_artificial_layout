@@ -59,3 +59,23 @@ def test_cancel_terminal_session():
     assert session.current_stage == "cancelled"
     with pytest.raises(ValueError):
         session.transition("analyzed")
+
+
+def test_session_round_trip_preserves_artifact_lineage_and_old_sessions_load():
+    session = WorkflowSession(session_id="lineage-session")
+    session.artifact_lineage = [
+        {
+            "artifact_id": "audited:abc",
+            "project_id": "p1",
+            "stage": "audited",
+            "content_digest": "abc",
+            "metadata": {"logical_key": "numbered_dxf"},
+        }
+    ]
+
+    restored = WorkflowSession.from_dict(session.to_dict())
+    assert restored.artifact_lineage == session.artifact_lineage
+    legacy = WorkflowSession.from_dict(
+        {"session_id": "legacy", "current_stage": "audited"}
+    )
+    assert legacy.artifact_lineage == []

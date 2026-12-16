@@ -169,6 +169,21 @@ def test_plugin_service_runs_drawing_to_final_artifacts(tmp_path):
         for path in delivery_dir.iterdir()
     ) == [".dxf", ".dxf", ".xlsx"]
 
+    runtime, _manifest = service._runtime_and_manifest(job_id)
+    lineage = runtime.validate_artifact_lineage()
+    assert lineage["ok"] is True, lineage["errors"]
+    keys = {
+        str((record.get("metadata") or {}).get("logical_key") or "")
+        for record in runtime.session.artifact_lineage
+    }
+    assert {
+        "source_dxf",
+        "numbered_dxf",
+        "confirmed_drawing",
+        "nested_dxf",
+    } <= keys
+    assert any(key.startswith("nesting_revision:") for key in keys)
+
     word_dir = tmp_path / "word"
     word_dir.mkdir()
     reported = service.export_word_report(

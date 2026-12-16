@@ -52,6 +52,7 @@ TOOL_PROFILES: dict[str, list[str]] = {
         "stonebot_job_status",
         "stonebot_license_status",
         "stonebot_export_task_capsule",
+        "stonebot_export_capability_gap",
         "stonebot_import_task_capsule",
         "stonebot_list_jobs",
         "stonebot_cancel_job",
@@ -82,6 +83,7 @@ TOOL_PROFILES: dict[str, list[str]] = {
         "stonebot_job_status",
         "stonebot_license_status",
         "stonebot_export_task_capsule",
+        "stonebot_export_capability_gap",
         "stonebot_import_task_capsule",
         "stonebot_list_jobs",
         "stonebot_cancel_job",
@@ -98,6 +100,7 @@ TOOL_PROFILES: dict[str, list[str]] = {
         "stonebot_get_agent_contract",
         "stonebot_job_status",
         "stonebot_license_status",
+        "stonebot_export_capability_gap",
         "stonebot_cancel_job",
     ],
 }

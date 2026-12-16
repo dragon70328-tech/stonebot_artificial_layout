@@ -72,6 +72,14 @@ class FakeService:
             "stage": "audited",
         }
 
+    def export_capability_gap(self, args):
+        return {
+            "ok": True,
+            "gap_id": args["gap_id"],
+            "bundle_path": args["destination"],
+            "file_count": 3,
+        }
+
     def __getattr__(self, name):
         def unexpected(_args):
             raise AssertionError(f"unexpected tool: {name}")
@@ -246,6 +254,30 @@ def test_mcp_dispatches_task_capsule_export():
     assert result["structuredContent"]["capsule_path"].endswith(
         "job.capsule"
     )
+
+
+def test_mcp_dispatches_capability_gap_export():
+    server = MCPServer(FakeService())
+
+    response = server.handle(
+        {
+            "jsonrpc": "2.0",
+            "id": 34,
+            "method": "tools/call",
+            "params": {
+                "name": "stonebot_export_capability_gap",
+                "arguments": {
+                    "gap_id": "gap-123",
+                    "destination": "C:/temp/gap.zip",
+                },
+            },
+        }
+    )
+
+    result = response["result"]
+    assert result["isError"] is False
+    assert result["structuredContent"]["gap_id"] == "gap-123"
+    assert result["structuredContent"]["bundle_path"] == "C:/temp/gap.zip"
 
 
 def test_mcp_dispatches_license_status():
