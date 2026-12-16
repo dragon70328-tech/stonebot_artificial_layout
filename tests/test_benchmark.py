@@ -48,3 +48,48 @@ def test_synthetic_fast_subset_passes_without_fixtures():
     )
 
     assert exit_code == 0
+
+
+def test_private_fixture_missing_stays_skipped_under_public_strict():
+    module = _load_benchmark()
+    cases = {case["name"]: case for case in module.load_registry()}
+    riva = cases["riva_lh_buh_spec_groups"]
+
+    assert riva["private_fixture"] is True
+    missing = module.missing_fixture_result(
+        riva,
+        riva["input"],
+        strict=True,
+        require_private=False,
+    )
+    assert missing["status"] == "skipped"
+    assert missing["passed"] is True
+    assert "私有回归夹具" in missing["reason"]
+
+
+def test_private_fixture_can_be_required_explicitly():
+    module = _load_benchmark()
+    cases = {case["name"]: case for case in module.load_registry()}
+    riva = cases["riva_buh_spec_groups"]
+
+    missing = module.missing_fixture_result(
+        riva,
+        riva["input"],
+        strict=True,
+        require_private=True,
+    )
+    assert missing["status"] == "failed"
+    assert missing["passed"] is False
+
+
+def test_public_fixture_missing_still_fails_under_strict():
+    module = _load_benchmark()
+    missing = module.missing_fixture_result(
+        {"private_fixture": False},
+        "tests/fixtures/dxf/missing.dxf",
+        strict=True,
+        require_private=False,
+    )
+
+    assert missing["status"] == "failed"
+    assert missing["passed"] is False

@@ -226,6 +226,7 @@
       "min_geometry_per_group": 2,
       "max_geometry_per_group": 3,
       "slow": true,
+      "private_fixture": true,
       "expected": {
         "groups": 51,
         "panel_geometries": 153,
@@ -250,6 +251,7 @@
       "min_geometry_per_group": 2,
       "max_geometry_per_group": 3,
       "slow": true,
+      "private_fixture": true,
       "expected": {
         "groups": 1107,
         "panel_geometries": 3113,

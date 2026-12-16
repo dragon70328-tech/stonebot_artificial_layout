@@ -310,6 +310,26 @@ def run_case(case: dict[str, Any], dxf_path: Path) -> dict[str, Any]:
     raise ValueError(f"unsupported benchmark case kind: {kind!r}")
 
 
+def missing_fixture_result(
+    case: dict[str, Any],
+    input_text: str,
+    *,
+    strict: bool,
+    require_private: bool,
+) -> dict[str, Any]:
+    """Classify an unavailable fixture without conflating private and public data."""
+    is_private = bool(case.get("private_fixture"))
+    required = strict and (not is_private or require_private)
+    reason = f"缺少样本 {input_text}"
+    if is_private:
+        reason += "（私有回归夹具，不随 Git 分发）"
+    return {
+        "status": "failed" if required else "skipped",
+        "passed": not required,
+        "reason": reason,
+    }
+
+
 # ------------------------------------------------------------------- synthetic
 def _write_dxf(path: Path, callback) -> None:
     import ezdxf
@@ -463,6 +483,9 @@ def main(argv: list[str] | None = None) -> int:
     strict = args.strict or str(
         os.environ.get("STONEBOT_REQUIRE_FIXTURES") or ""
     ).strip().lower() in {"1", "true", "yes", "on"}
+    require_private = str(
+        os.environ.get("STONEBOT_REQUIRE_PRIVATE_FIXTURES") or ""
+    ).strip().lower() in {"1", "true", "yes", "on"}
 
     wanted = {name.strip() for name in (args.names or "").split(",") if name.strip()}
     results: list[dict[str, Any]] = []
@@ -502,14 +525,14 @@ def main(argv: list[str] | None = None) -> int:
                 continue
             dxf_path = PROJECT_ROOT / case["input"]
             if not dxf_path.exists():
-                results.append(
-                    {
-                        "name": case["name"],
-                        "status": "failed" if strict else "skipped",
-                        "passed": not strict,
-                        "reason": f"缺少样本 {case['input']}",
-                    }
+                result = missing_fixture_result(
+                    case,
+                    case["input"],
+                    strict=strict,
+                    require_private=require_private,
                 )
+                result["name"] = case["name"]
+                results.append(result)
                 continue
             try:
                 result = run_case(case, dxf_path)
