@@ -182,11 +182,29 @@ uploaded
 - `v0.1 -> v0.2` 迁移样例与兼容性检查；
 - 废弃字段和新增字段规则。
 
+当前进度：
+
+- `src/schema_migration.py` 实现 Pydantic/JSON Schema 保守兼容性比较
+  （`compare_schemas`、`assert_compatible`）；
+- `MigrationRegistry` / `MigrationStep` 提供显式、确定性、不可变输入的链式
+  版本迁移；
+- 提供 `SpecGroupSummary` 的 `0.1.0 -> 0.1.1 -> 0.2.0` 迁移样例，规则和
+  边界见 `docs/schema-migration.md`。
+
 ### A3 Artifact 血缘
 
 - `ArtifactRecord` 记录输入摘要、工具/能力版本、参数快照、代码环境、父产物；
 - 回退等于切换 revision/artifact 指针；
 - 重复执行相同 job key 可复现。
+
+当前进度：
+
+- `src/artifact_lineage.py` 提供 `artifact_record_from_file`、
+  `artifact_record_from_ref` 和 `ArtifactLineageGraph`；
+- 支持祖先/后代追踪、缺失父引用检测、循环检测、文件存在性与 SHA-256
+  摘要漂移检测；
+- 尚未把血缘图接入所有 Runtime 写盘点和回退指针，当前为可独立测试的
+  Core 基础模块。
 
 ### A4 垂直切片与 Golden Harness
 
@@ -209,13 +227,18 @@ uploaded
 - 画像自动匹配在拓扑/结构指纹强命中且前两名分数接近时返回
   `ambiguous_profile`，在创建任务前阻塞；RIVA 源图实测由 `citizen` 与
   `countertop2` 近并列触发阻塞，而不是误入 `citizen`；
+- CLI 默认排板入口与 `--audit` 入口改用 `src/profile_resolution.py` 的严格
+  画像解析；遇到强指纹近并列时打印候选画像并以退出码 2 阻塞。
 - `stonebot_extract_spec_groups` 暴露于 `full` / `compact`，不暴露给弱模型
   `minimal` 档；Codex/DSH/远程 minimal 的既有共享一致性门禁保持通过。
 - 远程 MCP 将 `dxf_path` 映射到租户输入 URI、将 `output_path` / `report_path`
   限制到租户受控输出目录；本地 full 与远程 full 共享同一预览摘要与回读逻辑；
 - 提供可选 `report_path`：仅当用户显式要求时写出确认后的回读 JSON 报告，
   默认仍只交付原位 DXF。
-- 尚待补充 RIVA 真实图纸的跨平台黄金输出（不把私有图纸放入 Git）。
+- `scripts/benchmark.py` 已支持 `kind="spec_group"`；合成用例进入默认
+  benchmark，RIVA `LH+BUH` / `BUH` 私有真实图纸用例进入注册表并在样本缺失时
+  skipped，不把私有图纸放入 Git。
+- 尚待补充 RIVA 真实图纸在不同 Host UI 中的人工验收记录。
 
 ## 10. 非目标
 
