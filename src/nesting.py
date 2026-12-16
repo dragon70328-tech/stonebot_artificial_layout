@@ -571,27 +571,63 @@ def _weakest_sheet_area(sheets_pl: list) -> float:
     return min(_sheet_used_area(s) for s in sheets_pl)
 
 
+def _placement_non_guillotine_sheets(sheets_pl: list) -> int:
+    """Count sheets whose part bounding boxes cannot be straight-sliced.
+
+    This is a manufacturing-oriented tie-breaker, never a material-saving
+    veto: sheet count remains the first key.  The bounding-box test is
+    conservative for irregular parts and matches the public manufacturing
+    metric reported after post-processing.
+    """
+    from src.rect_nesting import rectangles_are_guillotine
+
+    count = 0
+    for sheet_pl in sheets_pl:
+        rectangles = []
+        for placement in sheet_pl:
+            min_x, min_y, max_x, max_y = placement.poly.bounds
+            rectangles.append(
+                (
+                    min_x,
+                    min_y,
+                    max_x - min_x,
+                    max_y - min_y,
+                )
+            )
+        if not rectangles_are_guillotine(rectangles):
+            count += 1
+    return count
+
+
 def _layout_key(sheets_pl: list, *, manufacture_score: float,
                 compact: float,
                 saw_key: tuple[float, float, float, float] | None = None) -> tuple:
-    """布局择优键：板数 → 圆盘锯可达性 → 最弱板可并性 → 制造评分 → 紧凑度。
+    """布局择优键：板数 → 通刀板数 → 圆盘锯 → 制造评分 → 尾板 → 紧凑度。
 
     板数是离散目标且有平台期，真正决定能否少一张板的是"最弱的那张板能不能被
-    并掉"，因此把它显式放进择优键（此前尾板完全不参与择优）。
+    并掉"。为了同时守住最少材料和桥切便利，板数之后先比较非通刀板数量，再
+    比较推边/通切综合评分；最弱板面积只在这些加工指标相同后作为减板潜力代理。
 
     ``saw_key`` 只在用户提供圆盘锯直径时参与。它位于总板数之后、其他所有
     偏好之前，因此只会在同板数方案间择优，绝不自动增加大板。
     """
+    non_guillotine_sheets = _placement_non_guillotine_sheets(sheets_pl)
     if saw_key is not None:
         return (
             len(sheets_pl),
             *saw_key,
-            _weakest_sheet_area(sheets_pl),
+            non_guillotine_sheets,
             -manufacture_score,
+            _weakest_sheet_area(sheets_pl),
             compact,
         )
-    return (len(sheets_pl), _weakest_sheet_area(sheets_pl),
-            -manufacture_score, compact)
+    return (
+        len(sheets_pl),
+        non_guillotine_sheets,
+        -manufacture_score,
+        _weakest_sheet_area(sheets_pl),
+        compact,
+    )
 
 
 # 大邻域搜索的确定性预算：迭代数与连续无改进轮数优先，墙钟预算退化为护栏。
@@ -601,7 +637,7 @@ _LNS_DEFAULT_PATIENCE = 12
 # 桥切排板算法版本：任何影响布局结果的逻辑改动都要 bump，
 # 认证确定性模式把它写进 NestingRequest 快照（digest 血缘），
 # 同一版本 + 同一输入 + 同一依赖环境 ⇒ 结果逐位一致。
-ALGORITHM_VERSION = "bridge-2026-11-06.1"
+ALGORITHM_VERSION = "bridge-2026-11-26.1"
 
 
 def _sheet_outer_area(pls: list) -> float:
@@ -1481,9 +1517,10 @@ def nest_parts(parts: list, sheet_width: float, sheet_height: float,
                 if saw_clearance_mm is not None
                 else ()
             ),
+            _placement_non_guillotine_sheets(best_pl),
+            -trial_manufacture_score,
             min((sum(p.area for p in s.parts) for s in result.sheets),
                 default=0.0),
-            -trial_manufacture_score,
             _compactness(result),
         )
         if best_key is None or trial_key < best_key:

@@ -220,7 +220,9 @@ PROFILES: dict[str, NestingProfile] = {
 
 PROFILE_HELP = {
     "textured": "纹路大板，一套一板，禁止旋转，间距≥10cm",
-    "min_sheets": "最少大板数，允许旋转套切，不要求间距",
+    "min_sheets": (
+        "最少大板数；同板数优先减少非通刀板，并增加推边和通切共边"
+    ),
     "balanced": "折中方案，允许旋转，间距≥6cm",
     "quick": "快速预览，无后处理",
     "waterjet": "水刀加工：DeepNest 规则，允许任意角度旋转，不推边",

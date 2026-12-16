@@ -7,6 +7,7 @@ from src.dxf_writer import write_nested_dxf
 from src.layout_adjustment import (
     _read_nested_layout,
     propagate_adjusted_layout,
+    propagate_adjusted_layouts,
 )
 from src.models import NestingResult, Part, Sheet
 
@@ -120,3 +121,63 @@ def test_invalid_reference_layout_is_rejected_before_output(tmp_path: Path):
     else:
         raise AssertionError("invalid reference sheet should be rejected")
     assert not output.exists()
+
+
+def test_propagates_multiple_reference_sheet_types(tmp_path: Path):
+    initial = tmp_path / "initial_multi.dxf"
+    adjusted = tmp_path / "adjusted_multi.dxf"
+    output = tmp_path / "propagated_multi.dxf"
+    sheets = []
+    for index, names in (
+        (1, ("A", "B")),
+        (2, ("A", "B")),
+        (3, ("C", "D")),
+        (4, ("C", "D")),
+    ):
+        factor = 1 if names[0] == "A" else 2
+        parts = [
+            _part(index * 10 + 1, names[0], 0, 0),
+            _part(index * 10 + 2, names[1], 200 * factor, 0),
+        ]
+        sheets.append(
+            Sheet(
+                index=index,
+                width=1000,
+                height=600,
+                thickness=20,
+                parts=parts,
+            )
+        )
+    result = NestingResult(
+        sheets=sheets,
+        unit="metric",
+        total_parts=8,
+        total_sheets=4,
+        total_part_area=sum(
+            part.area for sheet in sheets for part in sheet.parts
+        ),
+        total_sheet_area=4 * 1000 * 600,
+    )
+    write_nested_dxf(result, str(initial))
+
+    doc = ezdxf.readfile(str(initial))
+    layouts, _groups = _read_nested_layout(doc)
+    by_index = {sheet.index: sheet for sheet in layouts}
+    for entity in by_index[1].parts[0].entities:
+        entity.translate(0, 200, 0)
+    for entity in by_index[3].parts[0].entities:
+        entity.translate(50, 300, 0)
+    doc.saveas(adjusted)
+
+    batch = propagate_adjusted_layouts(
+        adjusted,
+        [1, 3],
+        output,
+    )
+
+    assert batch.matched_sheet_indices == [2, 4]
+    assert batch.updated_sheet_indices == [2, 4]
+    assert batch.skipped_sheets == []
+    propagated_doc = ezdxf.readfile(str(output))
+    assert propagated_doc.dxfversion == "AC1027"
+    assert propagated_doc.header.get("$DWGCODEPAGE") == "ANSI_1252"

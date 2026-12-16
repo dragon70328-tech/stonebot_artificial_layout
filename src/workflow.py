@@ -1004,16 +1004,25 @@ def measure_manufacturing_metrics(result) -> dict:
     manufacturing_metrics = {
         "edge_contact_mm": 0.0,
         "through_cut_mm": 0.0,
+        "sheets": [],
     }
     for sheet in result.sheets:
         pp = PostProcessor(sheet.width, sheet.height)
         metrics = pp.measure([sheet])
         manufacturing_metrics["edge_contact_mm"] += metrics["edge_contact_mm"]
         manufacturing_metrics["through_cut_mm"] += metrics["through_cut_mm"]
+        manufacturing_metrics["sheets"].append(
+            {
+                "index": sheet.index,
+                "part_count": len(sheet.parts),
+                "edge_contact_mm": round(metrics["edge_contact_mm"], 1),
+                "through_cut_mm": round(metrics["through_cut_mm"], 1),
+            }
+        )
     from src.rect_nesting import rectangles_are_guillotine
 
     non_guillotine_sheets = 0
-    for sheet in result.sheets:
+    for sheet_index, sheet in enumerate(result.sheets):
         rectangles = [
             (
                 part.outer_polygon.bounds[0],
@@ -1025,6 +1034,15 @@ def measure_manufacturing_metrics(result) -> dict:
         ]
         if not rectangles_are_guillotine(rectangles):
             non_guillotine_sheets += 1
+            guillotine_cuttable = False
+        else:
+            guillotine_cuttable = True
+        manufacturing_metrics["sheets"][sheet_index].update(
+            {
+                "guillotine_cuttable": guillotine_cuttable,
+                "non_guillotine": not guillotine_cuttable,
+            }
+        )
     manufacturing_metrics["non_guillotine_sheets"] = non_guillotine_sheets
     manufacturing_metrics["guillotine_cuttable"] = (
         non_guillotine_sheets == 0
@@ -1109,6 +1127,7 @@ def build_check_payload(result, profile, drawing_profile, width_mm, height_mm,
                 "non_guillotine_sheets",
                 0,
             ),
+            "sheets": manufacturing_metrics.get("sheets", []),
             "waterjet": waterjet_metrics,
             **(
                 {"circular_saw": saw_clearance.as_dict()}
@@ -1215,6 +1234,14 @@ def build_report(result, profile, width_mm, height_mm, special_w, special_h,
                 "height": s.height,
                 "part_count": len(s.parts),
                 "parts": [p.number for p in s.parts],
+                **next(
+                    (
+                        item
+                        for item in manufacturing_metrics.get("sheets", [])
+                        if item.get("index") == s.index
+                    ),
+                    {},
+                ),
             }
             for s in result.sheets
         ],

@@ -11,7 +11,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.layout_adjustment import propagate_adjusted_layout
+from src.layout_adjustment import propagate_adjusted_layouts
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -25,8 +25,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--reference-sheet",
         type=int,
+        action="append",
         required=True,
-        help="样板大板编号（DXF 中的 Sheet_n，从 1 开始）",
+        help=(
+            "样板大板编号，可重复传入，如 --reference-sheet 6 "
+            "--reference-sheet 162"
+        ),
+    )
+    parser.add_argument(
+        "--allow-number-outside",
+        action="store_true",
+        help="允许人工调整后的编号文字位于板件轮廓外",
     )
     parser.add_argument(
         "--output-dxf",
@@ -52,10 +61,11 @@ def main(argv: list[str] | None = None) -> int:
         else output_path.with_suffix(".json")
     )
 
-    result = propagate_adjusted_layout(
+    result = propagate_adjusted_layouts(
         input_path,
         args.reference_sheet,
         output_path,
+        allow_number_outside=args.allow_number_outside,
     )
     payload = result.as_dict()
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
@@ -63,7 +73,10 @@ def main(argv: list[str] | None = None) -> int:
         json.dumps(payload, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
-    print(f"样板大板: Sheet_{result.reference_sheet_index}")
+    print(
+        "样板大板: "
+        + ", ".join(f"Sheet_{index}" for index in result.reference_sheet_indices)
+    )
     print(
         "同类大板: "
         + ", ".join(

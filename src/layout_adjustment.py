@@ -22,10 +22,18 @@ import ezdxf
 from shapely import affinity
 from shapely.geometry import Point, Polygon
 
+from src.dxf_writer import (
+    NESTED_DXF_VERSION,
+    _configure_nested_dxf_presentation,
+    _patch_saved_dxf_header,
+)
 from src.nesting_readback import _polygonize_entities
 
 
-_SHEET_LABEL = re.compile(r"^Sheet_(\d+)$", re.IGNORECASE)
+_SHEET_LABEL = re.compile(
+    r"^(?:Sheet_)?(\d+)(?:#.*)?$",
+    re.IGNORECASE,
+)
 _TOLERANCE_MM = 0.05
 _ROUND_MM = 0.1
 
@@ -117,6 +125,35 @@ class LayoutAdjustmentResult:
         }
 
 
+@dataclass
+class LayoutAdjustmentBatchResult:
+    output_path: Path
+    reference_sheet_indices: list[int]
+    matched_sheet_indices: list[int]
+    updated_sheet_indices: list[int]
+    skipped_sheets: list[dict[str, Any]]
+    moved_group_count: int
+    references: list[dict[str, Any]]
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "output_path": str(self.output_path),
+            "reference_sheet_indices": self.reference_sheet_indices,
+            "matched_sheet_indices": self.matched_sheet_indices,
+            "updated_sheet_indices": self.updated_sheet_indices,
+            "skipped_sheets": self.skipped_sheets,
+            "moved_group_count": self.moved_group_count,
+            "references": self.references,
+            "policy": {
+                "match": "identical_shape_inventory",
+                "transform": "translation_only",
+                "source_dxf_immutable": True,
+                "reference_sheets_unchanged": True,
+                "sheet_count_unchanged": True,
+            },
+        }
+
+
 _ROUND_MM_PLACES = 3
 
 
@@ -124,6 +161,8 @@ def propagate_adjusted_layout(
     adjusted_dxf: str | Path,
     reference_sheet_index: int,
     output_dxf: str | Path,
+    *,
+    allow_number_outside: bool = False,
 ) -> LayoutAdjustmentResult:
     """Apply one adjusted sheet's relative part poses to similar sheets."""
     source = Path(adjusted_dxf).expanduser().resolve()
@@ -136,7 +175,10 @@ def propagate_adjusted_layout(
     doc = ezdxf.readfile(str(source))
     sheets, groups_by_sheet = _read_nested_layout(doc)
     reference = _sheet_by_index(sheets, int(reference_sheet_index))
-    errors = _validate_sheet(reference)
+    errors = _validate_sheet(
+        reference,
+        validate_number_inside=not allow_number_outside,
+    )
     if errors:
         raise ValueError(
             f"reference sheet {reference.index} is invalid: "
@@ -198,7 +240,10 @@ def propagate_adjusted_layout(
             origin_y=sheet.origin_y,
             parts=planned_parts,
         )
-        plan_errors = _validate_sheet(proposed)
+        plan_errors = _validate_sheet(
+            proposed,
+            validate_number_inside=not allow_number_outside,
+        )
         if plan_errors:
             skipped.append({
                 "sheet": sheet.index,
@@ -251,6 +296,206 @@ def propagate_adjusted_layout(
         updated_sheet_indices=sorted(updated),
         skipped_sheets=skipped,
         moved_group_count=moved_groups,
+    )
+
+
+def propagate_adjusted_layouts(
+    adjusted_dxf: str | Path,
+    reference_sheet_indices: Iterable[int],
+    output_dxf: str | Path,
+    *,
+    allow_number_outside: bool = False,
+) -> LayoutAdjustmentBatchResult:
+    """Apply several adjusted reference sheets to their matching inventories.
+
+    Reference sheets are protected from one another: a board marked as a
+    reference is never rewritten by another reference in the same run.
+    """
+    source = Path(adjusted_dxf).expanduser().resolve()
+    output = Path(output_dxf).expanduser().resolve()
+    if source == output:
+        raise ValueError("output DXF must differ from the adjusted input DXF")
+    if not source.is_file():
+        raise FileNotFoundError(source)
+
+    reference_indices = [int(index) for index in reference_sheet_indices]
+    if not reference_indices:
+        raise ValueError("at least one reference sheet is required")
+    if len(set(reference_indices)) != len(reference_indices):
+        raise ValueError("reference sheet indices must be unique")
+
+    doc = ezdxf.readfile(str(source))
+    sheets, _groups = _read_nested_layout(doc)
+    by_index = {sheet.index: sheet for sheet in sheets}
+    references = []
+    for index in reference_indices:
+        sheet = by_index.get(index)
+        if sheet is None:
+            raise ValueError(f"unknown reference sheet {index}")
+        errors = _validate_sheet(
+            sheet,
+            validate_number_inside=not allow_number_outside,
+        )
+        if errors:
+            raise ValueError(
+                f"reference sheet {index} is invalid: " + "; ".join(errors)
+            )
+        references.append(sheet)
+
+    reference_set = set(reference_indices)
+    matched_indices: set[int] = set()
+    updated_indices: set[int] = set()
+    skipped: list[dict[str, Any]] = []
+    moved_groups = 0
+    reference_summaries = []
+
+    for reference in references:
+        candidates = [
+            sheet
+            for sheet in sheets
+            if sheet.index not in reference_set
+            and sheet.index not in matched_indices
+            and sheet.inventory_key == reference.inventory_key
+        ]
+        matched_indices.update(sheet.index for sheet in candidates)
+        prototype_by_shape = _group_by_shape_key(reference.parts)
+        updated_for_reference = []
+        for sheet in candidates:
+            target_by_shape = _group_by_shape_key(sheet.parts)
+            planned: list[
+                tuple[NestedPartGroup, NestedPartGroup, float, float]
+            ] = []
+            mapping_errors = []
+            for shape_key, prototypes in prototype_by_shape.items():
+                targets = target_by_shape.get(shape_key, [])
+                if len(prototypes) != len(targets):
+                    mapping_errors.append(
+                        f"shape occurrence mismatch for {shape_key}: "
+                        f"{len(prototypes)} != {len(targets)}"
+                    )
+                    continue
+                for prototype, target in zip(prototypes, targets):
+                    desired_x, desired_y = prototype.bounds[:2]
+                    current_x, current_y = target.bounds[:2]
+                    planned.append(
+                        (
+                            prototype,
+                            target,
+                            desired_x - current_x,
+                            desired_y - current_y,
+                        )
+                    )
+            if mapping_errors:
+                skipped.append(
+                    {
+                        "sheet": sheet.index,
+                        "reference_sheet": reference.index,
+                        "reason": "shape_mapping_failed",
+                        "errors": mapping_errors,
+                    }
+                )
+                continue
+
+            planned_parts = [
+                target.translated(dx, dy)
+                for _prototype, target, dx, dy in planned
+            ]
+            proposed = NestedSheetLayout(
+                index=sheet.index,
+                width=sheet.width,
+                height=sheet.height,
+                origin_x=sheet.origin_x,
+                origin_y=sheet.origin_y,
+                parts=planned_parts,
+            )
+            plan_errors = _validate_sheet(
+                proposed,
+                validate_number_inside=not allow_number_outside,
+            )
+            if plan_errors:
+                skipped.append(
+                    {
+                        "sheet": sheet.index,
+                        "reference_sheet": reference.index,
+                        "reason": "validation_failed",
+                        "errors": plan_errors,
+                    }
+                )
+                continue
+
+            untranslatable = [
+                target.number
+                for _prototype, target, dx, dy in planned
+                if (
+                    abs(dx) > _TOLERANCE_MM
+                    or abs(dy) > _TOLERANCE_MM
+                )
+                and any(
+                    not callable(getattr(entity, "translate", None))
+                    for entity in target.entities
+                )
+            ]
+            if untranslatable:
+                skipped.append(
+                    {
+                        "sheet": sheet.index,
+                        "reference_sheet": reference.index,
+                        "reason": "translation_failed",
+                        "errors": [
+                            f"{number} contains an entity that cannot translate"
+                            for number in untranslatable
+                        ],
+                    }
+                )
+                continue
+
+            for _prototype, target, dx, dy in planned:
+                if abs(dx) <= _TOLERANCE_MM and abs(dy) <= _TOLERANCE_MM:
+                    continue
+                for entity in target.entities:
+                    entity.translate(dx, dy, 0)
+                moved_groups += 1
+            updated_for_reference.append(sheet.index)
+            updated_indices.add(sheet.index)
+
+        reference_summaries.append(
+            {
+                "reference_sheet": reference.index,
+                "matched_sheet_indices": [
+                    sheet.index for sheet in candidates
+                ],
+                "updated_sheet_indices": sorted(updated_for_reference),
+            }
+        )
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+    previous_fixed_meta = ezdxf.options.write_fixed_meta_data_for_testing
+    ezdxf.options.write_fixed_meta_data_for_testing = True
+    try:
+        doc.dxfversion = NESTED_DXF_VERSION
+        doc.header["$DWGCODEPAGE"] = "ANSI_1252"
+        xmin, ymin, xmax, ymax = _configure_nested_dxf_presentation(doc)
+        doc.saveas(str(output), encoding="utf-8")
+        _patch_saved_dxf_header(
+            str(output),
+            {
+                "$EXTMIN": (("10", xmin), ("20", ymin), ("30", 0.0)),
+                "$EXTMAX": (("10", xmax), ("20", ymax), ("30", 0.0)),
+                "$LIMMIN": (("10", xmin), ("20", ymin)),
+                "$LIMMAX": (("10", xmax), ("20", ymax)),
+            },
+        )
+    finally:
+        ezdxf.options.write_fixed_meta_data_for_testing = previous_fixed_meta
+
+    return LayoutAdjustmentBatchResult(
+        output_path=output,
+        reference_sheet_indices=reference_indices,
+        matched_sheet_indices=sorted(matched_indices),
+        updated_sheet_indices=sorted(updated_indices),
+        skipped_sheets=skipped,
+        moved_group_count=moved_groups,
+        references=reference_summaries,
     )
 
 
@@ -530,6 +775,7 @@ def _validate_sheet(
     sheet: NestedSheetLayout,
     *,
     min_gap_mm: float = 0.0,
+    validate_number_inside: bool = True,
 ) -> list[str]:
     errors: list[str] = []
     number_counts = Counter(part.number for part in sheet.parts)
@@ -560,7 +806,7 @@ def _validate_sheet(
                 errors.append(
                     f"{part.number} contains a detached hole"
                 )
-        if part.number_entities:
+        if validate_number_inside and part.number_entities:
             insert = part.number_entities[0].dxf.insert
             label_point = Point(float(insert.x), float(insert.y))
             local_label = Point(

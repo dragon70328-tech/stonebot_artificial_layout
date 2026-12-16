@@ -1,7 +1,8 @@
 from shapely.geometry import box
 
-from src.models import Part, Sheet
+from src.models import NestingResult, Part, Sheet
 from src.postprocess import diagnose_postprocess, diagnose_waterjet
+from src.workflow import measure_manufacturing_metrics
 
 
 def _part(number, x0, y0, x1, y1):
@@ -133,6 +134,51 @@ def test_diagnose_passes_when_goals_are_met():
     )
 
     assert warnings == []
+
+
+def test_measure_manufacturing_metrics_reports_each_sheet():
+    grid = Sheet(
+        index=1,
+        width=100.0,
+        height=100.0,
+        thickness=20.0,
+        parts=[
+            _part("A", 0.0, 0.0, 50.0, 50.0),
+            _part("B", 50.0, 0.0, 100.0, 50.0),
+            _part("C", 0.0, 50.0, 50.0, 100.0),
+            _part("D", 50.0, 50.0, 100.0, 100.0),
+        ],
+    )
+    pinwheel = Sheet(
+        index=2,
+        width=100.0,
+        height=100.0,
+        thickness=20.0,
+        parts=[
+            _part("E", 0.0, 0.0, 60.0, 40.0),
+            _part("F", 60.0, 0.0, 100.0, 60.0),
+            _part("G", 40.0, 60.0, 100.0, 100.0),
+            _part("H", 0.0, 40.0, 40.0, 100.0),
+        ],
+    )
+    result = NestingResult(
+        sheets=[grid, pinwheel],
+        unit="metric",
+        total_parts=8,
+        total_sheets=2,
+        total_part_area=sum(part.area for part in grid.parts + pinwheel.parts),
+        total_sheet_area=grid.total_area + pinwheel.total_area,
+    )
+
+    metrics = measure_manufacturing_metrics(result)
+
+    assert metrics["non_guillotine_sheets"] == 1
+    assert metrics["sheets"][0]["guillotine_cuttable"] is True
+    assert metrics["sheets"][1]["guillotine_cuttable"] is False
+    assert all(
+        {"edge_contact_mm", "through_cut_mm"} <= set(item)
+        for item in metrics["sheets"]
+    )
 
 
 def test_diagnose_waterjet_reports_first_part_not_on_left_edge():

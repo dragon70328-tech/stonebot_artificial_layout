@@ -2,9 +2,10 @@
 
 import math
 import sys
+from pathlib import Path
 
 import ezdxf
-from ezdxf import units
+from ezdxf import bbox, units
 from ezdxf.enums import TextEntityAlignment
 from shapely.geometry import Polygon
 from shapely.ops import polylabel
@@ -22,6 +23,8 @@ GREEN = 3
 # 原图轮廓缺口超过该值（mm）就视为“不规范图纸”，
 # 在 CHECK_CLOSURE 图层标出提示人工确认。
 CLOSURE_WARNING_GAP = 5.0
+NESTED_DXF_VERSION = "AC1027"
+NESTED_DXF_CODEPAGE = "ANSI_1252"
 
 
 def _largest_polygon(geom):
@@ -30,6 +33,91 @@ def _largest_polygon(geom):
     if geom.geom_type == "MultiPolygon":
         return max(geom.geoms, key=lambda polygon: polygon.area)
     return geom
+
+
+def _patch_saved_dxf_header(
+    path: str,
+    values: dict[str, tuple[tuple[str, float], ...]],
+) -> None:
+    """Patch header values that ezdxf recalculates while serializing."""
+    raw_path = Path(path)
+    text = raw_path.read_bytes().decode("utf-8")
+    if "ANSI_936" in text:
+        text = text.replace("ANSI_936", "ANSI_1252", 1)
+    lines = text.splitlines()
+    for name, assignments in values.items():
+        index = lines.index(name)
+        cursor = index + 1
+        for code, value in assignments:
+            while cursor < len(lines) and lines[cursor].strip() != code:
+                cursor += 1
+            if cursor + 1 >= len(lines):
+                raise RuntimeError(f"DXF header {name} missing group {code}")
+            lines[cursor + 1] = format(float(value), ".15g")
+            cursor += 2
+    raw_path.write_bytes(("\n".join(lines) + "\n").encode("utf-8"))
+
+
+def _configure_nested_dxf_presentation(doc) -> tuple[float, float, float, float]:
+    """Set valid extents/view so the generated nested DXF opens visibly."""
+    msp = doc.modelspace()
+    extents = bbox.extents(list(msp))
+    if not extents.has_data:
+        raise RuntimeError("nested DXF has no drawable entities")
+    xmin = float(extents.extmin.x)
+    ymin = float(extents.extmin.y)
+    xmax = float(extents.extmax.x)
+    ymax = float(extents.extmax.y)
+    center = ((xmin + xmax) / 2.0, (ymin + ymax) / 2.0)
+    view_height = max(
+        (ymax - ymin) * 1.12,
+        (xmax - xmin) / 1.65 * 1.12,
+    )
+    msp.dxf.extmin = (xmin, ymin, 0.0)
+    msp.dxf.extmax = (xmax, ymax, 0.0)
+    msp.dxf.limmin = (xmin, ymin)
+    msp.dxf.limmax = (xmax, ymax)
+    doc.set_modelspace_vport(view_height, center=center)
+
+    if "Layout1" in doc.layouts:
+        paper = doc.layouts.get("Layout1")
+        paper.page_setup(
+            size=(420.0, 297.0),
+            margins=(5.0, 5.0, 5.0, 5.0),
+            units="mm",
+        )
+        paper_viewports = [
+            entity
+            for entity in paper
+            if entity.dxftype() == "VIEWPORT"
+        ]
+        paper_view_height = max(
+            (ymax - ymin) * 1.12,
+            (xmax - xmin) * (230.0 / 380.0) * 1.12,
+        )
+        if paper_viewports:
+            paper_viewport = paper_viewports[0]
+            paper_viewport.dxf.center = (210.0, 148.5, 0.0)
+            paper_viewport.dxf.width = 380.0
+            paper_viewport.dxf.height = 230.0
+            paper_viewport.dxf.view_center_point = (
+                center[0],
+                center[1],
+                0.0,
+            )
+            paper_viewport.dxf.view_height = paper_view_height
+        else:
+            paper_viewport = paper.add_viewport(
+                center=(210.0, 148.5),
+                size=(380.0, 230.0),
+                view_center_point=center,
+                view_height=paper_view_height,
+            )
+        paper_viewport.dxf.layer = "0"
+        for entity in paper:
+            if entity.dxftype() == "VIEWPORT":
+                entity.dxf.layer = "0"
+    return xmin, ymin, xmax, ymax
 
 
 def write_nested_dxf(result: NestingResult,
@@ -69,6 +157,8 @@ def _write_nested_dxf_impl(result: NestingResult,
     ``sheet.width`` / ``sheet.height``。
     """
     doc = ezdxf.new()
+    doc.dxfversion = NESTED_DXF_VERSION
+    doc.header["$DWGCODEPAGE"] = NESTED_DXF_CODEPAGE
     doc.units = units.MM if unit_system != "imperial" else units.IN
 
     msp = doc.modelspace()
@@ -94,7 +184,17 @@ def _write_nested_dxf_impl(result: NestingResult,
                            layer_holes, layer_numbers,
                            board_size=(board_w, board_h))
 
+    xmin, ymin, xmax, ymax = _configure_nested_dxf_presentation(doc)
     doc.saveas(output_path)
+    _patch_saved_dxf_header(
+        output_path,
+        {
+            "$EXTMIN": (("10", xmin), ("20", ymin), ("30", 0.0)),
+            "$EXTMAX": (("10", xmax), ("20", ymax), ("30", 0.0)),
+            "$LIMMIN": (("10", xmin), ("20", ymin)),
+            "$LIMMAX": (("10", xmax), ("20", ymax)),
+        },
+    )
 
 
 def _write_sheet_block(doc, sheet: Sheet, ox: float, oy: float,

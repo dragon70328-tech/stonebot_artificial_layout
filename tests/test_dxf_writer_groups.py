@@ -122,6 +122,26 @@ def test_nested_dxf_border_uses_board_size_not_packing_area(tmp_path):
     assert _border_size(ezdxf.readfile(output)) == (1000.0, 800.0)
 
 
+def test_nested_dxf_uses_modern_utf8_and_valid_open_extents(tmp_path):
+    parts = [_part(1, "P-中文")]
+    output = tmp_path / "nested_modern.dxf"
+
+    write_nested_dxf(_result(parts), str(output))
+
+    output.read_bytes().decode("utf-8")
+    doc = ezdxf.readfile(output)
+    assert doc.dxfversion == "AC1027"
+    assert doc.header.get("$DWGCODEPAGE") == "ANSI_1252"
+    assert doc.header.get("$INSUNITS") == 4
+    assert float(doc.header.get("$EXTMIN")[0]) < 1e19
+    assert float(doc.header.get("$EXTMAX")[0]) > 0
+    assert all(
+        entity.dxf.layer == "0"
+        for entity in doc.paperspace()
+        if entity.dxftype() == "VIEWPORT"
+    )
+
+
 def test_list_nesting_dxf_uses_configurable_block_gap(tmp_path):
     first = _result([_part(1, "P-0001")])
     second = NestingResult(

@@ -12,7 +12,13 @@ from shapely.geometry import box
 import src.workflow as workflow
 from src.constraints import NestingProfile
 from src.models import NestingResult, Part
-from src.nesting import (_Placement, _compress_sheets, _layout_key, _lns_improve)
+from src.nesting import (
+    _Placement,
+    _compress_sheets,
+    _layout_key,
+    _lns_improve,
+    _placement_non_guillotine_sheets,
+)
 from src.units import UnitSystem
 
 _ids = itertools.count(1)
@@ -41,8 +47,19 @@ def _sheet(*areas):
     ]
 
 
+def _rect_placement(number, x, y, width, height):
+    part = _part(number, width, height)
+    return _Placement(
+        part=part,
+        rot=0.0,
+        x=x,
+        y=y,
+        poly=box(x, y, x + width, y + height),
+    )
+
+
 # --------------------------------------------------------------------------
-# 1. 择优键：板数 → 最弱板可并性 → …
+# 1. 择优键：板数 → 非通刀板 → 制造评分 → 最弱板可并性 → …
 # --------------------------------------------------------------------------
 
 
@@ -55,14 +72,37 @@ def test_layout_key_prefers_fewer_sheets():
 
 
 def test_layout_key_prefers_lighter_weakest_sheet_when_sheet_count_ties():
-    """板数相同 → 最弱板更轻的布局优先（更容易被回看并掉）。"""
+    """加工指标相同时，最弱板更轻的布局优先。"""
     uneven = [_sheet(100.0), _sheet(900.0)]      # 最弱板 100
     balanced = [_sheet(500.0), _sheet(500.0)]    # 最弱板 500
     k_uneven = _layout_key(uneven, manufacture_score=0.0, compact=0.0)
     k_balanced = _layout_key(balanced, manufacture_score=0.0, compact=0.0)
     assert k_uneven[0] == k_balanced[0] == 2
-    assert k_uneven[1] == 100.0 and k_balanced[1] == 500.0
+    assert k_uneven[1] == k_balanced[1] == 0
+    assert k_uneven[3] == 100.0 and k_balanced[3] == 500.0
     assert k_uneven < k_balanced
+
+
+def test_layout_key_prefers_guillotine_before_weakest_sheet_area():
+    friendly = [
+        [_rect_placement("A", 0, 0, 10, 10)],
+        [_rect_placement("B", 0, 0, 1, 1)],
+    ]
+    pinwheel = [
+        [
+            _rect_placement("A", 0, 0, 60, 40),
+            _rect_placement("B", 60, 0, 40, 60),
+            _rect_placement("C", 40, 60, 60, 40),
+            _rect_placement("D", 0, 40, 40, 60),
+        ],
+        [_rect_placement("C", 0, 0, 10, 10)],
+    ]
+    assert _placement_non_guillotine_sheets(friendly) == 0
+    assert _placement_non_guillotine_sheets(pinwheel) == 1
+    assert (
+        _layout_key(friendly, manufacture_score=0.0, compact=0.0)
+        < _layout_key(pinwheel, manufacture_score=0.0, compact=0.0)
+    )
 
 
 def test_layout_key_falls_back_to_manufacture_score_and_compactness():
