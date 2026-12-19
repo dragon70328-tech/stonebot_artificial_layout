@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
 
+import pytest
 from shapely.geometry import box
 
 from src.drawing_profile import DrawingProfile, analyze_drawing
@@ -27,6 +29,23 @@ FIXTURE = (
     / "雪花白洗手台（小利）1.8.dxf"
 )
 BASE_PROFILE = Path(__file__).parents[1] / "drawing_profiles" / "snow_white_basin.json"
+
+
+def _fixtures_required() -> bool:
+    return str(os.environ.get("STONEBOT_REQUIRE_FIXTURES") or "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+
+if not FIXTURE.exists() and not _fixtures_required():
+    pytest.skip(
+        "缺少私有测试夹具 雪花白洗手台（小利）1.8.dxf；"
+        "设置 STONEBOT_REQUIRE_FIXTURES=1 可强制门禁",
+        allow_module_level=True,
+    )
 
 
 def test_correction_proposes_only_missing_profile_evidence(tmp_path):

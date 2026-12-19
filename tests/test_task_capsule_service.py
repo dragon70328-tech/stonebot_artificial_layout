@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 import json
+import os
+from pathlib import Path
 
+import pytest
 from src.plugin_service import PluginJobService
 
 
@@ -14,6 +16,23 @@ FIXTURE = (
     / "dxf"
     / "雪花白洗手台（小利）1.8.dxf"
 )
+
+
+def _fixtures_required() -> bool:
+    return str(os.environ.get("STONEBOT_REQUIRE_FIXTURES") or "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+
+if not FIXTURE.exists() and not _fixtures_required():
+    pytest.skip(
+        "缺少私有测试夹具 雪花白洗手台（小利）1.8.dxf；"
+        "设置 STONEBOT_REQUIRE_FIXTURES=1 可强制门禁",
+        allow_module_level=True,
+    )
 
 
 def test_export_and_import_resumes_same_job_stage(tmp_path):
