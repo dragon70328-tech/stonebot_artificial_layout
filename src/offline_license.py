@@ -16,7 +16,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
@@ -28,6 +28,9 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from src.local_runtime import LocalRuntimeLayout
 from src.secure_storage import protect_secret, unprotect_secret
+
+
+SecretProtector = Callable[[bytes], bytes]
 
 
 OFFLINE_PRODUCT = "stonebot-windows-x64-offline"
@@ -219,9 +222,17 @@ class OfflineLicenseStatus(BaseModel):
 
 
 class OfflineDeviceStore:
-    def __init__(self, layout: LocalRuntimeLayout) -> None:
+    def __init__(
+        self,
+        layout: LocalRuntimeLayout,
+        *,
+        protect_fn: SecretProtector = protect_secret,
+        unprotect_fn: SecretProtector = unprotect_secret,
+    ) -> None:
         self.layout = layout
         self.path = layout.root / "data" / "license" / "offline-device.json"
+        self._protect = protect_fn
+        self._unprotect = unprotect_fn
 
     def load_or_create(self, *, display_name: str | None = None) -> OfflineDeviceIdentity:
         fingerprint = current_machine_fingerprint()
@@ -234,7 +245,7 @@ class OfflineDeviceStore:
                     raise OfflineLicenseError(
                         "device identity belongs to another machine"
                     )
-                secret = unprotect_secret(
+                secret = self._unprotect(
                     base64.b64decode(identity.protected_secret)
                 )
                 expected_id = self._installation_id(secret, fingerprint)
@@ -248,7 +259,7 @@ class OfflineDeviceStore:
                     f"device identity is invalid: {exc}"
                 ) from exc
         secret = os.urandom(32)
-        protected = protect_secret(secret)
+        protected = self._protect(secret)
         identity = OfflineDeviceIdentity(
             installation_id=self._installation_id(secret, fingerprint),
             protected_secret=base64.b64encode(protected).decode("ascii"),
@@ -275,9 +286,15 @@ def create_license_request(
     layout: LocalRuntimeLayout,
     *,
     display_name: str | None = None,
+    protect_fn: SecretProtector = protect_secret,
+    unprotect_fn: SecretProtector = unprotect_secret,
 ) -> OfflineLicenseRequest:
     layout.ensure()
-    identity = OfflineDeviceStore(layout).load_or_create(
+    identity = OfflineDeviceStore(
+        layout,
+        protect_fn=protect_fn,
+        unprotect_fn=unprotect_fn,
+    ).load_or_create(
         display_name=display_name
     )
     return OfflineLicenseRequest(
@@ -408,6 +425,8 @@ class OfflineLicenseGuard:
         display_name: str | None = None,
         clock=None,
         allowed_tools: set[str] | None = None,
+        protect_fn: SecretProtector = protect_secret,
+        unprotect_fn: SecretProtector = unprotect_secret,
     ) -> None:
         layout.ensure()
         self.layout = layout
@@ -421,7 +440,11 @@ class OfflineLicenseGuard:
                 "stonebot_get_agent_contract",
             }
         )
-        self.identity = OfflineDeviceStore(layout).load_or_create(
+        self.identity = OfflineDeviceStore(
+            layout,
+            protect_fn=protect_fn,
+            unprotect_fn=unprotect_fn,
+        ).load_or_create(
             display_name=display_name
         )
         self.entitlement_path = (
