@@ -20,6 +20,8 @@ from typing import Any
 from shapely.geometry import box
 
 from src.models import NestingResult, Part, Sheet
+from src.nesting_policy import resolve_rule, score_list_result
+from src.rule_contracts import RuleVersion
 from src.strip_packing import pack_residual_strips
 
 # 解析层已抽到 src.list_parsing；这里保留同名导入作为兼容的再导出。
@@ -1025,7 +1027,7 @@ def _exact_residual_patterns(
     ],
     tuple[float, int],
 ] | None:
-    """对少量剩余零件做带记忆的回溯搜索，返回精确最优的板面积/张数与模式。"""
+    """对少量剩余零件做带记忆的回溯搜索，按 L2 返回板数/面积与模式。"""
     if sum(remaining) <= 0 or sum(remaining) > _EXACT_RESIDUAL_LIMIT:
         return None
 
@@ -1061,7 +1063,7 @@ def _exact_residual_patterns(
                 continue
 
             sheet_area = sizes[size_index][0] * sizes[size_index][1]
-            candidate = child[0] + sheet_area, child[1] + 1
+            candidate = child[1] + 1, child[0] + sheet_area
             if best is None or candidate < best:
                 best = candidate
                 best_pattern_index = pattern_index
@@ -1130,12 +1132,12 @@ def _improve_selected_patterns(
     if exact is None:
         return selected
 
-    exact_patterns, (exact_area, exact_sheets) = exact
+    exact_patterns, (exact_sheets, exact_area) = exact
     greedy_area = sum(
         sizes[pattern[0]][0] * sizes[pattern[0]][1] for pattern in residual_greedy
     )
     greedy_sheets = len(residual_greedy)
-    if (exact_area, exact_sheets) < (greedy_area, greedy_sheets):
+    if (exact_sheets, exact_area) < (greedy_sheets, greedy_area):
         return committed + exact_patterns
     return selected
 
@@ -1873,6 +1875,8 @@ def _pack_group_large_then_strips(
     sizes: list[tuple[float, float]],
     thickness_mm: float,
     rotations: tuple[int, ...],
+    *,
+    rule: RuleVersion | None = None,
 ) -> NestingResult | None:
     large_items = [item for item in items if not _is_strip_item(item)]
     strip_items = [item for item in items if _is_strip_item(item)]
@@ -1920,7 +1924,11 @@ def _pack_group_large_then_strips(
         ]
         residual_result = min(
             candidates,
-            key=lambda result: (result.total_sheet_area, result.total_sheets),
+            key=lambda result: score_list_result(
+                result,
+                sizes,
+                rule=rule,
+            ).key,
         )
         sheets.extend(residual_result.sheets)
 
@@ -1947,6 +1955,8 @@ def _pack_group_large_then_strips_v2(
     sizes: list[tuple[float, float]],
     thickness_mm: float,
     rotations: tuple[int, ...],
+    *,
+    rule: RuleVersion | None = None,
 ) -> NestingResult | None:
     """大面积优先 + 仁霸式窄条余料填充的候选排板。"""
     large_items = [item for item in items if not _is_strip_item(item)]
@@ -1995,7 +2005,11 @@ def _pack_group_large_then_strips_v2(
         ]
         residual_result = min(
             candidates,
-            key=lambda result: (result.total_sheet_area, result.total_sheets),
+            key=lambda result: score_list_result(
+                result,
+                sizes,
+                rule=rule,
+            ).key,
         )
         sheets.extend(residual_result.sheets)
 
@@ -2022,6 +2036,8 @@ def _pack_group_large_then_strips_v3(
     sizes: list[tuple[float, float]],
     thickness_mm: float,
     rotations: tuple[int, ...],
+    *,
+    rule: RuleVersion | None = None,
 ) -> NestingResult | None:
     """大面积优先 + 仁霸式余料填充 + 剩余窄条精确竖列 packer。"""
     large_items = [item for item in items if not _is_strip_item(item)]
@@ -2116,13 +2132,16 @@ def _nest_group_rect_multi(
     sizes: list[tuple[float, float]],
     thickness_mm: float,
     rotations: tuple[int, ...],
+    *,
+    rule: RuleVersion | None = None,
 ) -> NestingResult:
-    """在多种大板间选择，优先最大出材率（最小总面积）。
+    """在多种大板间按 L2 目标序列选择候选。
 
     当只有两种大板时，额外枚举较小板的不同张数上限，以便在满足
-    “两种板都要使用”的前提下寻找最高出材率。
+    板数与总面积最优的前提下比较组合。
     """
     candidates: list[NestingResult] = []
+    active_rule = resolve_rule(rule)
     pattern_result = _pack_group_pairing(
         items,
         start_id=start_id,
@@ -2139,6 +2158,7 @@ def _nest_group_rect_multi(
         sizes=sizes,
         thickness_mm=thickness_mm,
         rotations=rotations,
+        rule=active_rule,
     )
     if large_then_strips_result is not None:
         candidates.append(large_then_strips_result)
@@ -2149,6 +2169,7 @@ def _nest_group_rect_multi(
         sizes=sizes,
         thickness_mm=thickness_mm,
         rotations=rotations,
+        rule=active_rule,
     )
     if large_then_strips_v2_result is not None:
         candidates.append(large_then_strips_v2_result)
@@ -2159,6 +2180,7 @@ def _nest_group_rect_multi(
         sizes=sizes,
         thickness_mm=thickness_mm,
         rotations=rotations,
+        rule=active_rule,
     )
     if large_then_strips_v3_result is not None:
         candidates.append(large_then_strips_v3_result)
@@ -2199,15 +2221,13 @@ def _nest_group_rect_multi(
                 )
             )
 
-    mixed = [result for result in candidates if _result_uses_all_sizes(result, sizes)]
-    pool = mixed or candidates
     return min(
-        pool,
-        key=lambda result: (
-            result.total_sheet_area,
-            _large_sheet_counts_asc(result, sizes),
-            result.total_sheets,
-        ),
+        candidates,
+        key=lambda result: score_list_result(
+            result,
+            sizes,
+            rule=active_rule,
+        ).key,
     )
 
 
@@ -2220,6 +2240,8 @@ def nest_list_items(
     trials: int = 1,
     seed: int = 0,
     sheet_sizes: list[tuple[float, float]] | None = None,
+    rule: RuleVersion | None = None,
+    stats: dict[str, Any] | None = None,
 ) -> list[tuple[str, list[ListItem], Any]]:
     """按材料分组排板，返回 [(材料, 零件清单, NestingResult)]。
 
@@ -2235,6 +2257,11 @@ def nest_list_items(
         sizes = [(float(sheet_width_mm), float(sheet_height_mm))]
     else:
         raise ValueError("未指定可用大板尺寸")
+    active_rule = resolve_rule(rule)
+    if stats is not None:
+        stats["strategy_policy_id"] = (
+            active_rule.strategy_policy_for("multi_size_list").policy_id
+        )
 
     unfit = [
         item
@@ -2275,6 +2302,7 @@ def nest_list_items(
             sizes=sizes,
             thickness_mm=thickness_mm,
             rotations=rotations,
+            rule=active_rule,
         )
         results.append((material, group_items, result))
         next_id += sum(item.qty for item in group_items)
@@ -2489,6 +2517,7 @@ def run_list_nesting(
     output_dxf_path: str | Path | None = None,
     kerf_mm: float = 0.0,
     oversize_mm: float = 0.0,
+    rule: RuleVersion | None = None,
 ) -> str:
     """清单排板主入口，返回结论文本。
 
@@ -2511,6 +2540,7 @@ def run_list_nesting(
         effective_items = _inflate_items(items, kerf_mm)
     else:
         effective_sizes, effective_items = layout_sizes, items
+    active_rule = resolve_rule(rule)
     group_results = nest_list_items(
         effective_items,
         sheet_width_mm=sheet_width_mm,
@@ -2520,16 +2550,28 @@ def run_list_nesting(
         trials=trials,
         seed=seed,
         sheet_sizes=effective_sizes,
+        rule=active_rule,
     )
     if kerf_mm > 0:
         _deflate_results(group_results, kerf_mm)
     if output_dxf_path:
         from src.dxf_writer import write_list_nesting_dxf
+        from src.nesting_notes import build_list_nesting_notes
 
         write_list_nesting_dxf(
             group_results,
             str(output_dxf_path),
             unit_system="metric",
+            notes_lines=build_list_nesting_notes(
+                group_results,
+                rule_version=active_rule,
+                sheet_sizes=billing_sizes,
+                kerf_mm=kerf_mm,
+                oversize_mm=oversize_mm,
+                rotations=rotations,
+                thickness_mm=thickness_mm,
+                usable_includes_oversize=True,
+            ),
         )
     billing_map = None
     if oversize_mm > 0:

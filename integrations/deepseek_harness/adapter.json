@@ -1,6 +1,6 @@
 {
   "adapter_id": "deepseek-stonebot-artificial-stone-layout",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "harness": "deepseek",
   "transport": "mcp_stdio",
   "requested_tool_profile": "workflow",
@@ -47,10 +47,24 @@
       "dsh_version": "0.3.0-rc.2",
       "label": "stonebot_artificial_layout",
       "session_preset": "stonebot",
-      "stonebot_mcp_tool_count": 8,
+      "stonebot_mcp_tool_count": 9,
       "standard_mcp_tool_count": 0,
       "default_preset_preserved": true,
       "same_window_navigation": true
+    },
+    "numbered_dxf_only": {
+      "verified": true,
+      "tool": "stonebot_generate_numbered_dxf",
+      "case": "CGR45_original_panel_numbers",
+      "parts": 203,
+      "holes": 306,
+      "numbered_parts": 203,
+      "audit_warnings": 128,
+      "nesting_parameters_required": false,
+      "native_folder_picker_used": true,
+      "nesting_dxf_generated": false,
+      "source_text_and_dimensions_removed": true,
+      "readback_verified": true
     }
   }
 }

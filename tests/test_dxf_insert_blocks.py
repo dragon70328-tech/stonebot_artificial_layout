@@ -96,6 +96,7 @@ def test_nested_insert_is_recognised_and_numbered(tmp_path):
     assert [entity.dxf.text for entity in msp.query('TEXT[layer=="NUMBERS"]')] == [
         "A-1"
     ]
+    assert list(result.blocks.get("PART_BLOCK").query("TEXT")) == []
 
 
 def test_unprofiled_reader_expands_blocks_by_default(tmp_path):

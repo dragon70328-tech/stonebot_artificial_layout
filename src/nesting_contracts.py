@@ -14,6 +14,7 @@ from typing import Any
 from pydantic import Field, model_validator
 
 from src.contracts import ConfirmedDrawing, Contract
+from src.rule_contracts import RuleBinding
 from src.saw_process import SawClearance, calculate_saw_clearance
 
 
@@ -62,6 +63,7 @@ class SheetSpec(Contract):
     oversize_mode: OversizeMode = OversizeMode.TOTAL
     oversize_width_mm: float = Field(default=0.0, ge=0)
     oversize_height_mm: float = Field(default=0.0, ge=0)
+    usable_includes_oversize: bool = False
 
     @classmethod
     def from_legacy(
@@ -82,21 +84,35 @@ class SheetSpec(Contract):
             thickness_mm=thickness_mm,
         )
 
-    @property
-    def oversize_added_width_mm(self) -> float:
+    def _declared_oversize_added(
+        self,
+        amount_mm: float,
+    ) -> float:
         if not self.oversize_enabled:
             return 0.0
         if self.oversize_mode == OversizeMode.PER_SIDE:
-            return self.oversize_width_mm * 2
-        return self.oversize_width_mm
+            return amount_mm * 2
+        return amount_mm
+
+    @property
+    def declared_oversize_added_width_mm(self) -> float:
+        return self._declared_oversize_added(self.oversize_width_mm)
+
+    @property
+    def declared_oversize_added_height_mm(self) -> float:
+        return self._declared_oversize_added(self.oversize_height_mm)
+
+    @property
+    def oversize_added_width_mm(self) -> float:
+        if self.usable_includes_oversize:
+            return 0.0
+        return self.declared_oversize_added_width_mm
 
     @property
     def oversize_added_height_mm(self) -> float:
-        if not self.oversize_enabled:
+        if self.usable_includes_oversize:
             return 0.0
-        if self.oversize_mode == OversizeMode.PER_SIDE:
-            return self.oversize_height_mm * 2
-        return self.oversize_height_mm
+        return self.declared_oversize_added_height_mm
 
     @property
     def effective_width_mm(self) -> float:
@@ -115,6 +131,13 @@ class SheetSpec(Contract):
             "usable_height_mm": self.usable_height_mm,
             "oversize_added_width_mm": self.oversize_added_width_mm,
             "oversize_added_height_mm": self.oversize_added_height_mm,
+            "declared_oversize_added_width_mm": (
+                self.declared_oversize_added_width_mm
+            ),
+            "declared_oversize_added_height_mm": (
+                self.declared_oversize_added_height_mm
+            ),
+            "usable_includes_oversize": self.usable_includes_oversize,
             "effective_width_mm": self.effective_width_mm,
             "effective_height_mm": self.effective_height_mm,
             "thickness_mm": self.thickness_mm,
@@ -228,6 +251,8 @@ class NestingRequest(Contract):
     confirmed_drawing: ConfirmedDrawing
     sheet: SheetSpec
     process: ProcessPolicy
+    # 新任务必须由生产入口写入；可选是为了兼容历史 request/capsule。
+    rule_binding: RuleBinding | None = None
     target_sheet_count: int | None = Field(default=None, ge=1)
     feedback: dict[str, Any] = Field(default_factory=dict)
     seed: int = 0

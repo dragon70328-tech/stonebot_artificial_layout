@@ -22,6 +22,7 @@ _TENANT_SCOPED_METHODS = {
     "accept_profile_patch",
     "analyze_drawing",
     "export_capability_gap",
+    "generate_numbered_dxf",
     "list_profile_overrides",
     "list_profile_patches",
     "list_jobs",
@@ -107,6 +108,16 @@ class TenantBoundPluginService:
                 "REMOTE_PICKER_UNAVAILABLE",
                 "远程 MCP 不能打开服务器本机目录选择器；"
                 "请传入当前租户受控的 output_directory。",
+                allowed_actions=["stonebot_job_status"],
+            )
+        if (
+            method == "generate_numbered_dxf"
+            and not str(args.get("output_directory") or "").strip()
+        ):
+            raise StonebotProtocolError(
+                "REMOTE_PICKER_UNAVAILABLE",
+                "远程 MCP 不能打开服务器本机目录选择器；"
+                "请先由用户提供当前租户受控的 output_directory。",
                 allowed_actions=["stonebot_job_status"],
             )
 

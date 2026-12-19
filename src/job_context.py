@@ -14,6 +14,7 @@ from typing import Any
 from src.constraints import NestingProfile
 from src.nesting_contracts import ProcessPolicy, SheetSpec
 from src.models import NestingResult
+from src.rule_contracts import RuleBinding, RuleVersion
 from src.units import UnitSystem
 
 
@@ -27,6 +28,8 @@ class JobContext:
     nesting_profile: NestingProfile | None = None
     sheet_spec: SheetSpec | None = None
     process_policy: ProcessPolicy | None = None
+    rule_binding: RuleBinding | None = None
+    rule_version: RuleVersion | None = None
 
     width_mm: float = 0.0
     height_mm: float = 0.0
@@ -141,6 +144,11 @@ class JobContext:
             ),
             "sheet": sheet_payload,
             "process_policy": process_payload,
+            "rule_binding": (
+                self.rule_binding.model_dump(mode="json")
+                if self.rule_binding is not None
+                else None
+            ),
             "optimizer": {
                 "trials": self.trials,
                 "seed": self.seed,

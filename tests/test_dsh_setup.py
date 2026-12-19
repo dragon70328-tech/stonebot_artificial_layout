@@ -65,7 +65,7 @@ def test_install_profile_is_self_contained_and_mcp_only(tmp_path):
     plugin_manifest = json.loads(
         (plugin_root / "package.json").read_text(encoding="utf-8")
     )
-    assert plugin_manifest["version"] == "0.3.0"
+    assert plugin_manifest["version"] == "0.4.0"
     assert (plugin_root / "prompts" / "stonebot.md").read_text(
         encoding="utf-8"
     ).startswith("# StoneBot")

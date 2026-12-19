@@ -610,6 +610,10 @@ def test_rollback_nesting_restores_previous_layout_byte_identical(tmp_path):
     first_dxf = tmp_path / "first.dxf"
     handlers["write_dxf"]({"path": str(first_dxf)})
     first_bytes = first_dxf.read_bytes()
+    from src.dxf_notes import notes_texts
+
+    first_notes = notes_texts(ezdxf.readfile(first_dxf))
+    assert any("标称大板: 1000 x 800 mm" in line for line in first_notes)
 
     second = handlers["nest_parts"](
         {"sheet_width": 450, "sheet_height": 350, "budget": 0, "quick": True}
@@ -630,6 +634,9 @@ def test_rollback_nesting_restores_previous_layout_byte_identical(tmp_path):
     restored_dxf = tmp_path / "restored.dxf"
     handlers["write_dxf"]({"path": str(restored_dxf)})
     assert restored_dxf.read_bytes() == first_bytes
+    restored_notes = notes_texts(ezdxf.readfile(restored_dxf))
+    assert restored_notes == first_notes
+    assert any("标称大板: 1000 x 800 mm" in line for line in restored_notes)
 
 
 def test_rollback_nesting_unknown_revision_raises():
@@ -742,7 +749,7 @@ def test_write_dxf_readback_failure_removes_file(tmp_path, monkeypatch):
     monkeypatch.setattr(
         tool_handlers_module,
         "verify_nested_dxf",
-        lambda path, sheets: ["readback: 模拟校验失败"],
+        lambda path, sheets, **kwargs: ["readback: 模拟校验失败"],
     )
     dxf_path = tmp_path / "nested.dxf"
     with pytest.raises(ValueError, match="read-back verification failed"):

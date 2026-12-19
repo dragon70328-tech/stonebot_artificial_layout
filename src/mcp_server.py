@@ -181,6 +181,9 @@ class MCPServer:
         handlers = {
             "stonebot_analyze_drawing": self.service.analyze_drawing,
             "stonebot_start_job": self.service.start_job,
+            "stonebot_generate_numbered_dxf": (
+                self.service.generate_numbered_dxf
+            ),
             "stonebot_extract_spec_groups": (
                 self.service.extract_spec_groups
             ),

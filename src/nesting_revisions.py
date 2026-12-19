@@ -136,6 +136,7 @@ def build_nesting_request(ctx: "JobContext") -> NestingRequest:
         "confirmed_drawing": ctx.confirmed_drawing,
         "sheet": sheet,
         "process": process,
+        "rule_binding": ctx.rule_binding,
         "feedback": feedback,
         "seed": ctx.seed,
         "budget_seconds": ctx.budget,

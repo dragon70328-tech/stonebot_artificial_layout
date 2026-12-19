@@ -34,6 +34,7 @@ from src.runtime_lineage import record_runtime_artifact_lineage
 from src.nesting_contracts import ProcessPolicy, SheetSpec
 from src.object_store import ObjectStore
 from src.ontology_contracts import ArtifactRecord
+from src.rule_contracts import RuleBinding, RuleVersion
 from src.session_store import SqliteWorkflowSessionStore, WorkflowSessionStore
 from src.tool_handlers import build_tool_handlers
 from src.units import UnitSystem
@@ -57,6 +58,8 @@ class AgentRuntime:
         provider_name: str = "queue",
         sheet_spec: SheetSpec | None = None,
         process_policy: ProcessPolicy | None = None,
+        rule_binding: RuleBinding | None = None,
+        rule_version: RuleVersion | None = None,
         trials: int,
         seed: int,
         budget: float,
@@ -126,6 +129,8 @@ class AgentRuntime:
             nesting_profile=profile,
             sheet_spec=sheet_spec,
             process_policy=process_policy,
+            rule_binding=rule_binding,
+            rule_version=rule_version,
             width_mm=width_mm,
             height_mm=height_mm,
             thickness_mm=thickness_mm,

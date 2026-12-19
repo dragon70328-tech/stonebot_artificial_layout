@@ -10,11 +10,17 @@ from __future__ import annotations
 
 from typing import Any
 
+from src.rule_registry import DEFAULT_RULE_REGISTRY
 
-PLUGIN_VERSION = "0.3.0"
+
+PLUGIN_VERSION = "0.4.0"
 SCHEMA_VERSION = "0.1.0"
-MCP_CONTRACT_VERSION = "0.2.3"
+MCP_CONTRACT_VERSION = "0.3.0"
 MCP_PROTOCOL_VERSION = "2025-06-18"
+_ACTIVE_NESTING_RULE = DEFAULT_RULE_REGISTRY.active()
+_NESTING_REQUIRED_FIELDS = list(
+    _ACTIVE_NESTING_RULE.required_nesting_parameters.required_fields
+)
 
 COMMON_TOOL_OUTPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -115,9 +121,11 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "nesting": {
                     "type": "object",
                     "additionalProperties": True,
+                    "required": _NESTING_REQUIRED_FIELDS,
                     "description": (
-                        "Complete stonebot_configure_nesting parameters, "
-                        "including width_mm, height_mm and process."
+                        "Complete explicit nesting parameters from the "
+                        "active RuleVersion. Zero is valid for kerf and "
+                        "oversize fields but omission is rejected."
                     ),
                     "properties": {
                         "width_mm": {
@@ -131,7 +139,6 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                         "thickness_mm": {
                             "type": "number",
                             "exclusiveMinimum": 0,
-                            "default": 20,
                         },
                         "process": {
                             "type": "string",
@@ -140,7 +147,18 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                         "kerf_mm": {
                             "type": "number",
                             "minimum": 0,
-                            "default": 0,
+                            "description": (
+                                "Bridge requires > 0. Waterjet/laser must "
+                                "explicitly pass 0."
+                            ),
+                        },
+                        "circular_saw_enabled": {
+                            "type": "boolean",
+                            "description": (
+                                "Bridge only and required for bridge: "
+                                "explicitly enable or disable circular-saw "
+                                "clearance. false forbids saw geometry fields."
+                            ),
                         },
                         "circular_saw_diameter_mm": {
                             "type": "number",
@@ -149,12 +167,10 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                         "saw_plunge_extra_mm": {
                             "type": "number",
                             "minimum": 0,
-                            "default": 2,
                         },
                         "saw_safety_margin_mm": {
                             "type": "number",
                             "minimum": 0,
-                            "default": 0,
                         },
                         "profile": {
                             "type": "string",
@@ -173,7 +189,6 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                         },
                         "free_rotation": {
                             "type": "boolean",
-                            "default": False,
                         },
                         "min_gap": {"type": "number", "minimum": 0},
                         "usable_width_mm": {
@@ -196,12 +211,17 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                         "oversize_width_mm": {
                             "type": "number",
                             "minimum": 0,
-                            "default": 0,
                         },
                         "oversize_height_mm": {
                             "type": "number",
                             "minimum": 0,
-                            "default": 0,
+                        },
+                        "usable_includes_oversize": {
+                            "type": "boolean",
+                            "description": (
+                                "Whether the planning area includes the "
+                                "declared oversize allowance."
+                            ),
                         },
                         "allow_shared_edge": {
                             "type": "boolean",
@@ -274,6 +294,44 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 },
             },
             ["dxf_path", "nesting"],
+        ),
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "stonebot_generate_numbered_dxf",
+        "description": (
+            "Audit-only workflow for producing the original-position numbered "
+            "DXF. It reads and audits the drawing, preserves original panel "
+            "number values on fresh centered StoneBot labels, removes source "
+            "TEXT/MTEXT and dimension annotations, generates the source-copy "
+            "in-place DXF, then opens a native local folder picker so the user "
+            "manually chooses where to save it. No sheet size, thickness, "
+            "process, kerf or rotation parameters are required and no nesting "
+            "DXF is produced. If output_directory is explicitly supplied by "
+            "the user, the picker is skipped; if omitted, the picker is "
+            "mandatory."
+        ),
+        "inputSchema": _object_schema(
+            {
+                "dxf_path": {"type": "string", "minLength": 1},
+                "tenant_id": {"type": "string", "default": "default"},
+                "project_id": {"type": "string"},
+                "cold_start": {"type": "boolean", "default": False},
+                "output_directory": {
+                    "type": "string",
+                    "description": (
+                        "Optional user-selected absolute folder. Omit it "
+                        "when the native folder picker should be shown."
+                    ),
+                },
+                "overwrite": {"type": "boolean", "default": False},
+            },
+            ["dxf_path"],
         ),
         "annotations": {
             "readOnlyHint": False,
@@ -379,13 +437,26 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "thickness_mm": {
                     "type": "number",
                     "exclusiveMinimum": 0,
-                    "default": 20,
                 },
                 "process": {
                     "type": "string",
                     "enum": ["bridge", "waterjet", "laser"],
                 },
-                "kerf_mm": {"type": "number", "minimum": 0, "default": 0},
+                "kerf_mm": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": (
+                        "Bridge requires > 0. Waterjet/laser must explicitly "
+                        "pass 0."
+                    ),
+                },
+                "circular_saw_enabled": {
+                    "type": "boolean",
+                    "description": (
+                        "Bridge only and required for bridge: explicitly "
+                        "enable or disable circular-saw clearance."
+                    ),
+                },
                 "circular_saw_diameter_mm": {
                     "type": "number",
                     "exclusiveMinimum": 0,
@@ -393,12 +464,10 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "saw_plunge_extra_mm": {
                     "type": "number",
                     "minimum": 0,
-                    "default": 2,
                 },
                 "saw_safety_margin_mm": {
                     "type": "number",
                     "minimum": 0,
-                    "default": 0,
                 },
                 "profile": {
                     "type": "string",
@@ -415,7 +484,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "type": "array",
                     "items": {"type": "number"},
                 },
-                "free_rotation": {"type": "boolean", "default": False},
+                "free_rotation": {"type": "boolean"},
                 "min_gap": {"type": "number", "minimum": 0},
                 "usable_width_mm": {"type": "number", "exclusiveMinimum": 0},
                 "usable_height_mm": {"type": "number", "exclusiveMinimum": 0},
@@ -428,12 +497,13 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "oversize_width_mm": {
                     "type": "number",
                     "minimum": 0,
-                    "default": 0,
                 },
                 "oversize_height_mm": {
                     "type": "number",
                     "minimum": 0,
-                    "default": 0,
+                },
+                "usable_includes_oversize": {
+                    "type": "boolean",
                 },
                 "allow_shared_edge": {"type": "boolean", "default": True},
                 "group_mode": {
@@ -478,7 +548,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "default": "bbox",
                 },
             },
-            ["job_id", "width_mm", "height_mm", "process"],
+            ["job_id", *_NESTING_REQUIRED_FIELDS],
         ),
         "annotations": {
             "readOnlyHint": False,

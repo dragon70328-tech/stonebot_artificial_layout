@@ -20,12 +20,14 @@ from src.plugin_protocol import (
     SCHEMA_VERSION,
     TOOL_DEFINITIONS,
 )
+from src.rule_registry import DEFAULT_RULE_REGISTRY
 
 
 TOOL_PROFILES: dict[str, list[str]] = {
     "full": [
         "stonebot_analyze_drawing",
         "stonebot_start_job",
+        "stonebot_generate_numbered_dxf",
         "stonebot_extract_spec_groups",
         "stonebot_configure_nesting",
         "stonebot_list_drawing_issues",
@@ -61,6 +63,7 @@ TOOL_PROFILES: dict[str, list[str]] = {
     "compact": [
         "stonebot_analyze_drawing",
         "stonebot_start_job",
+        "stonebot_generate_numbered_dxf",
         "stonebot_extract_spec_groups",
         "stonebot_configure_nesting",
         "stonebot_list_drawing_issues",
@@ -93,6 +96,7 @@ TOOL_PROFILES: dict[str, list[str]] = {
     "minimal": [
         "stonebot_analyze_drawing",
         "stonebot_start_job",
+        "stonebot_generate_numbered_dxf",
         "stonebot_configure_nesting",
         "stonebot_list_drawing_issues",
         "stonebot_list_correction_targets",
@@ -108,6 +112,7 @@ TOOL_PROFILES: dict[str, list[str]] = {
     ],
     "workflow": [
         "stonebot_start_job",
+        "stonebot_generate_numbered_dxf",
         "stonebot_advance_until_gate",
         "stonebot_job_status",
         "stonebot_choose_output_directory",
@@ -187,6 +192,7 @@ def openai_tool_definitions(
 def agent_contract(profile: str = "full") -> dict[str, Any]:
     if profile not in TOOL_PROFILES:
         raise ValueError(f"unknown tool profile: {profile}")
+    active_rule = DEFAULT_RULE_REGISTRY.active()
     return {
         "schema_version": MCP_CONTRACT_VERSION,
         "plugin_version": PLUGIN_VERSION,
@@ -194,6 +200,7 @@ def agent_contract(profile: str = "full") -> dict[str, Any]:
         "name": "stonebot-artificial-stone-layout",
         "tool_profile": profile,
         "contract_digest": tool_contract_digest(profile),
+        "active_rules": active_rule.model_dump(mode="json"),
         "tools": tool_definitions_for_profile(profile),
         "tool_profiles": {
             name: {
@@ -240,6 +247,7 @@ def agent_contract(profile: str = "full") -> dict[str, Any]:
             ],
             "start_tools": {
                 "audit_nest": "stonebot_start_job",
+                "numbered_dxf_only": "stonebot_generate_numbered_dxf",
                 "contained_spec_groups": "stonebot_extract_spec_groups",
             },
             "guided_gate_tool": "stonebot_advance_until_gate",

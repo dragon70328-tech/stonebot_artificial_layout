@@ -57,6 +57,7 @@ from src.plugin_context import (
 from src.plugin_delivery import (
     choose_directory_dialog,
     deliver_dxf_artifacts,
+    deliver_numbered_dxf,
     export_word_report,
     resolve_output_directory,
 )
@@ -65,6 +66,13 @@ from src.plugin_protocol import (
     PLUGIN_VERSION,
     SCHEMA_VERSION,
     next_actions,
+)
+from src.rule_contracts import RuleBinding, RuleVersion
+from src.rule_gates import validate_nesting_parameters
+from src.rule_registry import (
+    DEFAULT_RULE_REGISTRY,
+    RuleSetRegistry,
+    validate_rule_snapshot,
 )
 from src.layout_adjustment import propagate_adjusted_layout
 from src.licensing import (
@@ -185,6 +193,7 @@ class PluginJobService:
         directory_picker: Callable[[str], str | None] | None = None,
         license_guard: LicenseGuard | None = None,
         unified_job_store: UnifiedJobStore | None = None,
+        rule_registry: RuleSetRegistry | None = None,
     ) -> None:
         configured = os.environ.get("STONEBOT_MCP_DATA_ROOT")
         self.data_root = Path(
@@ -199,6 +208,7 @@ class PluginJobService:
         self._directory_picker = directory_picker or choose_directory_dialog
         self.license_guard = license_guard
         self.unified_job_store = unified_job_store
+        self.rule_registry = rule_registry or DEFAULT_RULE_REGISTRY
 
     # ------------------------------------------------------------------
     # Public tool methods
@@ -284,6 +294,11 @@ class PluginJobService:
                         "stonebot_export_capability_gap",
                     ],
                 )
+        active_rule = self.rule_registry.active()
+        rule_binding = self.rule_registry.bind(
+            active_rule.ruleset_id,
+            active_rule.version,
+        )
         job_id = f"stonebot-{uuid.uuid4().hex}"
         output_dir = self.jobs_root / job_id / "run"
         manifest = {
@@ -298,6 +313,7 @@ class PluginJobService:
                 "cold_start": bool(args.get("cold_start", False)),
                 "use_template": bool(args.get("use_template", False)),
             },
+            "rules": self.rule_registry.snapshot_for(rule_binding),
             "nesting": None,
             "nesting_configured": False,
             "correction_plans": [],
@@ -344,7 +360,10 @@ class PluginJobService:
                 allowed_actions=["stonebot_start_job"],
             )
         try:
-            normalized_nesting = self._normalize_nesting_config(raw_nesting)
+            normalized_nesting = self._normalize_nesting_config(
+                raw_nesting,
+                rule=self.rule_registry.active(),
+            )
             profile = self._build_profile(normalized_nesting)
             self._build_sheet_spec(normalized_nesting)
             self._build_process_policy(normalized_nesting, profile)
@@ -401,6 +420,216 @@ class PluginJobService:
             }
         )
         return state
+
+    def generate_numbered_dxf(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Audit one DXF and save only its original-position numbered copy."""
+        analysis_args = {
+            key: args[key]
+            for key in (
+                "dxf_path",
+                "tenant_id",
+                "project_id",
+                "cold_start",
+            )
+            if key in args
+        }
+        analyzed = self.analyze_drawing(analysis_args)
+        job_id = str(analyzed.get("job_id") or "").strip()
+        if not job_id:
+            return analyzed
+        if not analyzed.get("ok") or analyzed.get("blocked"):
+            analyzed.update(
+                {
+                    "workflow": "numbered_dxf",
+                    "delivery_status": "blocked",
+                    "saved": False,
+                    "canceled": False,
+                    "confirmation_required": False,
+                    "next_actions": [],
+                }
+            )
+            return analyzed
+
+        runtime, manifest = self._runtime_and_manifest(job_id)
+        numbered_source = str(
+            runtime.context.numbered_dxf_path or ""
+        ).strip()
+        if not numbered_source or not Path(numbered_source).is_file():
+            raise StonebotProtocolError(
+                "NUMBERED_DXF_NOT_GENERATED",
+                "审图已完成，但原位编号 DXF 未生成，不能保存。",
+                details={"job_id": job_id},
+                allowed_actions=[
+                    "stonebot_analyze_drawing",
+                    "stonebot_job_status",
+                ],
+            )
+
+        raw_output_directory = str(
+            args.get("output_directory") or ""
+        ).strip()
+        used_picker = not raw_output_directory
+        if used_picker:
+            try:
+                selected = self._directory_picker(
+                    "选择 StoneBot 原位编号 DXF 的保存文件夹"
+                )
+            except Exception as exc:  # noqa: BLE001 - desktop boundary
+                raise StonebotProtocolError(
+                    "DIRECTORY_PICKER_UNAVAILABLE",
+                    f"无法打开保存目录选择器: {exc}",
+                    details={"job_id": job_id},
+                    allowed_actions=[
+                        "stonebot_generate_numbered_dxf",
+                        "stonebot_job_status",
+                    ],
+                ) from exc
+            if not selected:
+                return {
+                    **analyzed,
+                    "workflow": "numbered_dxf",
+                    "delivery_status": "cancelled",
+                    "saved": False,
+                    "canceled": True,
+                    "numbered_dxf_ready": True,
+                    "completed": False,
+                    "confirmation_required": False,
+                    "current_gate": None,
+                    "next_action": "stonebot_generate_numbered_dxf",
+                    "next_actions": ["stonebot_generate_numbered_dxf"],
+                    "message": (
+                        "用户取消了保存目录选择；原位编号 DXF 已生成但尚未交付，"
+                        "可再次调用并选择目录。"
+                    ),
+                }
+            raw_output_directory = str(selected)
+
+        overwrite = bool(args.get("overwrite", False))
+        source_path = Path(runtime.dxf_path)
+        source_sha256 = (
+            hashlib.sha256(source_path.read_bytes()).hexdigest()
+            if source_path.is_file()
+            else None
+        )
+        authorization = None
+        if self.license_guard is not None:
+            try:
+                authorization = self.license_guard.begin_production(
+                    job_id=job_id,
+                    input_sha256=source_sha256,
+                )
+            except LicenseRequiredError as exc:
+                raise StonebotProtocolError(
+                    "LICENSE_REQUIRED",
+                    "当前设备没有可用于生产交付的有效许可。",
+                    details=exc.status.to_dict(),
+                    allowed_actions=[
+                        "stonebot_license_status",
+                        "stonebot_job_status",
+                    ],
+                ) from exc
+
+        try:
+            delivered = deliver_numbered_dxf(
+                numbered_source=numbered_source,
+                output_directory=raw_output_directory,
+                overwrite=overwrite,
+            )
+        except FileExistsError as exc:
+            if self.license_guard is not None:
+                self.license_guard.release_production(authorization)
+            raise StonebotProtocolError(
+                "OUTPUT_FILE_EXISTS",
+                str(exc),
+                details={
+                    "job_id": job_id,
+                    "output_directory": raw_output_directory,
+                    "file_name": Path(numbered_source).name,
+                },
+                allowed_actions=["stonebot_generate_numbered_dxf"],
+            ) from exc
+        except Exception as exc:  # noqa: BLE001 - delivery boundary
+            if self.license_guard is not None:
+                self.license_guard.release_production(authorization)
+            raise StonebotProtocolError(
+                "OUTPUT_DELIVERY_FAILED",
+                str(exc),
+                details={
+                    "job_id": job_id,
+                    "output_directory": raw_output_directory,
+                },
+                allowed_actions=[
+                    "stonebot_generate_numbered_dxf",
+                    "stonebot_job_status",
+                ],
+            ) from exc
+
+        if self.license_guard is not None and authorization is not None:
+            try:
+                self.license_guard.commit_production(authorization)
+            except Exception as exc:  # noqa: BLE001 - licensing boundary
+                manifest["license_usage_pending"] = {
+                    "authorization_id": authorization.authorization_id,
+                    "subscription": bool(authorization.subscription),
+                    "error": str(exc),
+                }
+
+        artifact = Path(delivered["artifact"])
+        output_sha256 = hashlib.sha256(
+            artifact.read_bytes()
+        ).hexdigest()
+        delivered_at = _utc_now()
+        manifest["numbered_delivery"] = {
+            **delivered,
+            "job_id": job_id,
+            "source_dxf": str(source_path),
+            "source_sha256": source_sha256,
+            "output_sha256": output_sha256,
+            "picker_used": used_picker,
+            "overwrite": overwrite,
+            "delivered_at": delivered_at,
+        }
+        manifest["workflow"] = "numbered_dxf"
+        manifest["completed"] = True
+        manifest["updated_at"] = delivered_at
+        self._save_manifest(manifest)
+
+        parts = runtime.context.parts or []
+        numbered_count = sum(
+            1
+            for part in parts
+            if str(getattr(part, "number", "") or "").strip()
+        )
+        return {
+            **analyzed,
+            "ok": True,
+            "workflow": "numbered_dxf",
+            "delivery_status": "saved",
+            "saved": True,
+            "canceled": False,
+            "completed": True,
+            "confirmation_required": False,
+            "nesting_required": False,
+            "current_gate": None,
+            "next_action": "stonebot_job_status",
+            "next_actions": [],
+            "artifact": str(artifact),
+            "artifacts": {"numbered_dxf": str(artifact)},
+            "file_name": artifact.name,
+            "output_directory": delivered["output_directory"],
+            "sha256": output_sha256,
+            "source_sha256": source_sha256,
+            "picker_used": used_picker,
+            "numbering": {
+                "mode": "original_panel_labels",
+                "total_parts": len(parts),
+                "numbered_parts": numbered_count,
+            },
+            "message": (
+                "原位编号 DXF 已生成并保存到用户选择的目录；"
+                "未创建排板任务或排板 DXF。"
+            ),
+        }
 
     def _capability_gap_store(self, tenant_id: str) -> CapabilityGapStore:
         safe_tenant = _safe_id(tenant_id, "default")
@@ -924,7 +1153,11 @@ class PluginJobService:
         previous_stage = runtime.session.stage
         previous_config = dict(manifest.get("nesting") or {})
 
-        config = self._normalize_nesting_config(args)
+        _binding, rule_version = self._restore_rule_snapshot(manifest)
+        config = self._normalize_nesting_config(
+            args,
+            rule=rule_version,
+        )
         self._apply_nesting_config(runtime, config)
         manifest["nesting"] = config
         manifest["nesting_configured"] = True
@@ -1938,31 +2171,64 @@ class PluginJobService:
         if runtime is not None:
             return self._public_state(runtime, self._manifests[job_id])
         manifest = self._load_manifest(job_id)
+        numbered_delivery = manifest.get("numbered_delivery") or {}
+        numbered_saved = bool(numbered_delivery.get("artifact"))
+        public_artifacts: dict[str, Any] = {}
+        if (
+            numbered_saved
+            and Path(str(numbered_delivery["artifact"])).is_file()
+        ):
+            public_artifacts["numbered_dxf"] = numbered_delivery["artifact"]
+        stage = str(manifest.get("stage") or "")
+        guided_fields = _guided_state_fields(
+            stage,
+            nesting_configured=bool(
+                manifest.get("nesting_configured")
+            ),
+        )
+        if numbered_saved:
+            guided_fields.update(
+                {
+                    "workflow": "numbered_dxf",
+                    "current_gate": None,
+                    "next_action": "stonebot_job_status",
+                }
+            )
         return {
             "ok": True,
             "schema_version": SCHEMA_VERSION,
             "job_id": job_id,
-            "stage": manifest.get("stage"),
-            **_guided_state_fields(
-                str(manifest.get("stage") or ""),
-                nesting_configured=bool(
-                    manifest.get("nesting_configured")
-                ),
+            "stage": stage,
+            **guided_fields,
+            "completed": (
+                numbered_saved or stage == WorkflowStage.COMPLETED.value
             ),
-            "confirmation_required": manifest.get("stage") in {
-                WorkflowStage.AUDITED.value,
-                WorkflowStage.NESTED_REPORTED.value,
-                WorkflowStage.POSTPROCESS_CONFIRMED.value,
-            },
+            "confirmation_required": (
+                not numbered_saved
+                and stage
+                in {
+                    WorkflowStage.AUDITED.value,
+                    WorkflowStage.NESTED_REPORTED.value,
+                    WorkflowStage.POSTPROCESS_CONFIRMED.value,
+                }
+            ),
             "nesting_configured": bool(
                 manifest.get("nesting_configured")
             ),
             "summary": manifest.get("last_summary", {}),
-            "next_actions": next_actions(
-                str(manifest.get("stage") or ""),
-                nesting_configured=bool(
-                    manifest.get("nesting_configured")
-                ),
+            "artifacts": public_artifacts,
+            "session_artifacts": public_artifacts,
+            "numbered_delivery": numbered_delivery or None,
+            "rule_binding": (manifest.get("rules") or {}).get("binding"),
+            "next_actions": (
+                []
+                if numbered_saved
+                else next_actions(
+                    stage,
+                    nesting_configured=bool(
+                        manifest.get("nesting_configured")
+                    ),
+                )
             ),
             "context_available": self._context_path(job_id).exists(),
             "message": (
@@ -1990,6 +2256,9 @@ class PluginJobService:
                     "project_id": manifest.get("project_id"),
                     "stage": manifest.get("stage"),
                     "updated_at": manifest.get("updated_at"),
+                    "rule_binding": (
+                        (manifest.get("rules") or {}).get("binding")
+                    ),
                 }
             )
         return {"ok": True, "total": len(jobs), "jobs": jobs}
@@ -2398,6 +2667,7 @@ class PluginJobService:
         profile = self._build_profile(config)
         sheet_spec = self._build_sheet_spec(config) if config else None
         process_policy = self._build_process_policy(config, profile)
+        rule_binding, rule_version = self._restore_rule_snapshot(manifest)
         output_dir = Path(manifest["output_dir"])
         project_id = _safe_id(
             str(manifest.get("project_id") or "project"),
@@ -2419,6 +2689,8 @@ class PluginJobService:
             provider_name="queue",
             sheet_spec=sheet_spec,
             process_policy=process_policy,
+            rule_binding=rule_binding,
+            rule_version=rule_version,
             trials=int((config or {}).get("trials", 1)),
             seed=int((config or {}).get("seed", 0)),
             budget=float((config or {}).get("budget", 0)),
@@ -2476,29 +2748,160 @@ class PluginJobService:
             )
         return runtime
 
+    @staticmethod
+    def _restore_rule_snapshot(
+        manifest: dict[str, Any],
+    ) -> tuple[RuleBinding | None, RuleVersion | None]:
+        """Restore and verify the rule version pinned by a job manifest."""
+        payload = manifest.get("rules")
+        if not payload:
+            # Historical jobs created before rule snapshots remain readable.
+            return None, None
+        try:
+            binding = payload["binding"]
+            snapshot = payload["snapshot"]
+            return validate_rule_snapshot(binding, snapshot)
+        except Exception as exc:
+            raise StonebotProtocolError(
+                "RULE_SNAPSHOT_INVALID",
+                f"任务固定的规则快照无法校验: {exc}",
+                details={"job_id": manifest.get("job_id")},
+                allowed_actions=["stonebot_job_status"],
+            ) from exc
+
     def _normalize_nesting_config(
         self,
         args: dict[str, Any],
+        *,
+        rule: RuleVersion | None = None,
     ) -> dict[str, Any]:
         config = dict(args)
         config.pop("job_id", None)
+        if rule is not None:
+            violations = validate_nesting_parameters(rule, config)
+            if violations:
+                first = violations[0]
+                allowed_actions = [
+                    "stonebot_configure_nesting",
+                    "stonebot_start_job",
+                ]
+                if first.code == "NESTING_PARAMETERS_REQUIRED":
+                    raise StonebotProtocolError(
+                        "NESTING_CONFIG_INCOMPLETE",
+                        first.message,
+                        details={
+                            **first.details,
+                            "missing": list(
+                                first.details.get("missing_fields", [])
+                            ),
+                            "required": list(
+                                rule.required_nesting_parameters.required_fields
+                            ),
+                        },
+                        allowed_actions=allowed_actions,
+                    )
+                raise StonebotProtocolError(
+                    first.code,
+                    first.message,
+                    details=first.details,
+                    allowed_actions=allowed_actions,
+                )
         config["width_mm"] = float(config["width_mm"])
         config["height_mm"] = float(config["height_mm"])
         config["thickness_mm"] = float(
-            config.get("thickness_mm", 20)
+            config["thickness_mm"]
+            if rule is not None
+            else config.get("thickness_mm", 20)
         )
         config["process"] = str(config["process"]).casefold()
-        config["kerf_mm"] = float(config.get("kerf_mm", 0))
-        if config.get("circular_saw_diameter_mm") is not None:
+        config["kerf_mm"] = float(
+            config["kerf_mm"]
+            if rule is not None
+            else config.get("kerf_mm", 0)
+        )
+        config["free_rotation"] = bool(
+            config["free_rotation"]
+            if rule is not None
+            else config.get("free_rotation", False)
+        )
+        config["usable_includes_oversize"] = bool(
+            config["usable_includes_oversize"]
+            if rule is not None
+            else config.get("usable_includes_oversize", False)
+        )
+        oversize_w = float(
+            config["oversize_width_mm"]
+            if rule is not None
+            else config.get("oversize_width_mm", 0)
+        )
+        oversize_h = float(
+            config["oversize_height_mm"]
+            if rule is not None
+            else config.get("oversize_height_mm", 0)
+        )
+        config["oversize_width_mm"] = oversize_w
+        config["oversize_height_mm"] = oversize_h
+        if rule is not None:
+            includes = config["usable_includes_oversize"]
+            derived_usable_w = config["width_mm"] + (
+                oversize_w if includes else 0.0
+            )
+            derived_usable_h = config["height_mm"] + (
+                oversize_h if includes else 0.0
+            )
+            for key, derived in (
+                ("usable_width_mm", derived_usable_w),
+                ("usable_height_mm", derived_usable_h),
+            ):
+                if config.get(key) is not None and abs(
+                    float(config[key]) - derived
+                ) > 1e-6:
+                    raise StonebotProtocolError(
+                        "INVALID_USABLE_SIZE",
+                        (
+                            f"{key} 与标称尺寸、让尺及 "
+                            "usable_includes_oversize 推导结果不一致。"
+                        ),
+                        details={"field": key, "expected": derived},
+                        allowed_actions=[
+                            "stonebot_configure_nesting",
+                            "stonebot_start_job",
+                        ],
+                    )
+            config["usable_width_mm"] = derived_usable_w
+            config["usable_height_mm"] = derived_usable_h
+            config["oversize_enabled"] = bool(
+                oversize_w > 0 or oversize_h > 0
+            )
+            config["oversize_mode"] = "total"
+        saw_enabled = (
+            bool(config["circular_saw_enabled"])
+            if rule is not None and config["process"] == "bridge"
+            else config.get("circular_saw_diameter_mm") is not None
+        )
+        if saw_enabled and config.get("circular_saw_diameter_mm") is not None:
             config["circular_saw_diameter_mm"] = float(
                 config["circular_saw_diameter_mm"]
             )
             config["saw_plunge_extra_mm"] = float(
-                config.get("saw_plunge_extra_mm", 2)
+                config["saw_plunge_extra_mm"]
+                if rule is not None
+                else config.get("saw_plunge_extra_mm", 2)
             )
             config["saw_safety_margin_mm"] = float(
-                config.get("saw_safety_margin_mm", 0)
+                config["saw_safety_margin_mm"]
+                if rule is not None
+                else config.get("saw_safety_margin_mm", 0)
             )
+        elif rule is not None:
+            for key in (
+                "circular_saw_diameter_mm",
+                "saw_plunge_extra_mm",
+                "saw_safety_margin_mm",
+            ):
+                config.pop(key, None)
+        if rule is not None:
+            config["circular_saw_enabled"] = saw_enabled
         config["certified"] = bool(config.get("certified", False))
         if config["width_mm"] <= 0 or config["height_mm"] <= 0:
             raise StonebotProtocolError(
@@ -2633,7 +3036,7 @@ class PluginJobService:
             overrides["min_gap"] = float(config["min_gap"])
         if "rotation_degrees" in config:
             overrides["rotation"] = [
-                int(float(value))
+                float(value)
                 for value in config["rotation_degrees"]
             ]
             overrides["arbitrary_rotation"] = bool(
@@ -2685,6 +3088,9 @@ class PluginJobService:
             ),
             oversize_height_mm=float(
                 config.get("oversize_height_mm", 0)
+            ),
+            usable_includes_oversize=bool(
+                config.get("usable_includes_oversize", False)
             ),
         )
 
@@ -2831,19 +3237,29 @@ class PluginJobService:
         )
         if self.unified_job_store is not None:
             stage = str(manifest.get("stage") or WorkflowStage.UPLOADED.value)
+            numbered_saved = bool(
+                (manifest.get("numbered_delivery") or {}).get("artifact")
+            )
             self.unified_job_store.upsert(
                 job_id=str(manifest["job_id"]),
                 tenant_id=str(manifest.get("tenant_id") or "default"),
                 project_id=manifest.get("project_id"),
                 source="mcp",
                 stage=stage,
-                completed=stage == WorkflowStage.COMPLETED.value,
+                completed=(
+                    stage == WorkflowStage.COMPLETED.value
+                    or numbered_saved
+                ),
                 blocked=stage == WorkflowStage.BLOCKED.value,
-                confirmation_required=stage in {
-                    WorkflowStage.AUDITED.value,
-                    WorkflowStage.NESTED_REPORTED.value,
-                    WorkflowStage.POSTPROCESS_CONFIRMED.value,
-                },
+                confirmation_required=(
+                    not numbered_saved
+                    and stage
+                    in {
+                        WorkflowStage.AUDITED.value,
+                        WorkflowStage.NESTED_REPORTED.value,
+                        WorkflowStage.POSTPROCESS_CONFIRMED.value,
+                    }
+                ),
                 updated_at=manifest.get("updated_at"),
                 state_path=path.parent,
                 manifest=manifest,
@@ -2913,6 +3329,7 @@ class PluginJobService:
             "correction_revision": runtime.context.correction_revision,
             "confirmed_drawing": snapshot.get("confirmed_drawing"),
             "nesting_revisions": snapshot.get("nesting_revisions"),
+            "rule_binding": snapshot.get("rule_binding"),
         }
         tool_errors = []
         if runtime.last_result is not None:
@@ -2923,6 +3340,13 @@ class PluginJobService:
             ]
         public_artifacts: dict[str, Any] = {}
         delivery = manifest.get("delivery") or {}
+        numbered_delivery = manifest.get("numbered_delivery") or {}
+        numbered_saved = bool(numbered_delivery.get("artifact"))
+        if (
+            numbered_delivery.get("artifact")
+            and Path(str(numbered_delivery["artifact"])).is_file()
+        ):
+            public_artifacts["numbered_dxf"] = numbered_delivery["artifact"]
         if stage == WorkflowStage.COMPLETED.value:
             public_artifacts.update(
                 delivery.get("artifacts") or {}
@@ -2955,6 +3379,20 @@ class PluginJobService:
                 public_artifacts["texture_archive"] = (
                     texture_package["archive"]
                 )
+        guided_fields = _guided_state_fields(
+            str(getattr(stage, "value", stage)),
+            nesting_configured=bool(
+                manifest.get("nesting_configured")
+            ),
+        )
+        if numbered_saved:
+            guided_fields.update(
+                {
+                    "workflow": "numbered_dxf",
+                    "current_gate": None,
+                    "next_action": "stonebot_job_status",
+                }
+            )
         return {
             "ok": (
                 runtime.last_error is None
@@ -2963,17 +3401,15 @@ class PluginJobService:
             "schema_version": SCHEMA_VERSION,
             "job_id": runtime.session.session_id,
             "stage": stage,
-            **_guided_state_fields(
-                str(getattr(stage, "value", stage)),
-                nesting_configured=bool(
-                    manifest.get("nesting_configured")
-                ),
+            **guided_fields,
+            "completed": (
+                True if numbered_saved else status.get("completed", False)
             ),
-            "completed": status.get("completed", False),
             "blocked": status.get("blocked", False),
-            "confirmation_required": status.get(
-                "confirmation_required",
-                False,
+            "confirmation_required": (
+                False
+                if numbered_saved
+                else status.get("confirmation_required", False)
             ),
             "nesting_configured": bool(
                 manifest.get("nesting_configured")
@@ -2989,11 +3425,17 @@ class PluginJobService:
             "error": runtime.last_error,
             "artifacts": public_artifacts,
             "session_artifacts": public_artifacts,
-            "next_actions": next_actions(
-                stage,
-                nesting_configured=bool(
-                    manifest.get("nesting_configured")
-                ),
+            "numbered_delivery": numbered_delivery or None,
+            "rule_binding": (manifest.get("rules") or {}).get("binding"),
+            "next_actions": (
+                []
+                if numbered_saved
+                else next_actions(
+                    stage,
+                    nesting_configured=bool(
+                        manifest.get("nesting_configured")
+                    ),
+                )
             ),
         }
 

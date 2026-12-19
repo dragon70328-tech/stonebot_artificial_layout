@@ -18,6 +18,10 @@ from shapely.ops import polygonize, unary_union
 from shapely import wkt as shapely_wkt
 from shapely.geometry import Point, Polygon
 
+from src.dxf_notes import (
+    notes_overlap_errors,
+    notes_texts,
+)
 from src.dxf_reader import _bulge_arc_points, _sample_arc
 
 _PRECISION = 4  # 坐标比对精度 0.1mm 级（round 到 4 位小数）
@@ -281,6 +285,7 @@ def verify_nested_dxf(
     sheets_payload: list[dict[str, Any]],
     *,
     gap: float = 200.0,
+    expected_notes: list[str] | None = None,
 ) -> list[str]:
     """回读排板 DXF 并与期望布局比对，返回问题清单（空 = 通过）。
 
@@ -294,6 +299,17 @@ def verify_nested_dxf(
         return [f"readback: 无法读回排板 DXF：{type(exc).__name__}: {exc}"]
 
     msp = doc.modelspace()
+    for note_error in notes_overlap_errors(doc):
+        errors.append(f"readback: {note_error}")
+    if expected_notes is not None:
+        expected_note_counts = Counter(str(line) for line in expected_notes)
+        actual_note_counts = Counter(notes_texts(doc))
+        if actual_note_counts != expected_note_counts:
+            errors.append(
+                "readback: NOTES 内容不一致"
+                f"（期望 {sum(expected_note_counts.values())} 行 / "
+                f"实际 {sum(actual_note_counts.values())} 行）"
+            )
     borders = []
     outers = []
     holes = []

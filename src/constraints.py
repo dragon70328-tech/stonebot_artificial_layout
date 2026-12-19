@@ -93,7 +93,7 @@ class NestingProfile:
 
     # ---- 旋转 ----
     # 允许的旋转角度列表，如 [0] 或 [0, 90, 180, 270]
-    rotation: list[int] = field(default_factory=lambda: [0, 90, 180, 270])
+    rotation: list[float] = field(default_factory=lambda: [0, 90, 180, 270])
 
     # 是否允许任意角度旋转（水刀/激光类用于密集排板）
     arbitrary_rotation: bool = False

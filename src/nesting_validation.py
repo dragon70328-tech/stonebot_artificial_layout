@@ -40,9 +40,9 @@ def kerf_material_params(ctx: "JobContext"):
         return (kerf_mm, 0.0, 0.0)
     return (
         kerf_mm,
-        float(spec.nominal_width_mm + spec.oversize_added_width_mm
+        float(spec.nominal_width_mm + spec.declared_oversize_added_width_mm
               - spec.usable_width_mm),
-        float(spec.nominal_height_mm + spec.oversize_added_height_mm
+        float(spec.nominal_height_mm + spec.declared_oversize_added_height_mm
               - spec.usable_height_mm),
     )
 

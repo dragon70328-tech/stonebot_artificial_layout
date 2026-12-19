@@ -1,6 +1,6 @@
 # StoneBot 领域本体与执行契约
 
-> 状态：实施基线（2026-12-15）
+> 状态：实施基线（2026-12-17）
 > 目标：让 StoneBot Core 的实体、关系、证据、生命周期和操作可执行、可验证、可回放。
 
 ## 1. 目标
@@ -47,6 +47,7 @@ Agent 和模型负责理解意图、选择受约束动作和解释结果；业�
 | 规格组 | `SpecGroup`、`SpecGroupMember`、`SpecGroupExtraction` | `src/spec_group_contracts.py` |
 | 确认 | `ConfirmedDrawing` | `src/contracts.py`、`src/confirmed_drawing.py` |
 | 排板 | `SheetSpec`、`ProcessPolicy`、`CircularSawPolicy`、`NestingRequest`、`NestingRevision` | `src/nesting_contracts.py`、`src/nesting_revisions.py` |
+| 规则 | `RuleVersion`、`RuleBinding` | `src/rule_contracts.py`、`src/rule_registry.py`、`rules/*.json` |
 | 产物 | `ArtifactRecord` | `src/ontology_contracts.py`、`src/artifact_lineage.py`、`src/artifact_store.py` |
 | 决策 | `Decision` | `src/ontology_contracts.py` |
 | 证据 | `EvidenceRecord`、`DrawingIssue` | `src/ontology_contracts.py`、`src/contracts.py` |
@@ -64,7 +65,8 @@ Project
   │               ├─ produces ── Decision
   │               ├─ produces ── ArtifactRecord
   │               ├─ produces ── CapabilityGap
-  │               └─ produces ── NestingRevision
+  │               ├─ produces ── NestingRevision
+  │               └─ pins ── RuleBinding ── references ── RuleVersion
   └─ contains ── DrawingSource
                   └─ produces ── DrawingRevision
                                   └─ produces ── RecognizedDrawing
@@ -75,6 +77,7 @@ Project
                                                                      └─ consumed_by ── NestingRequest
                                                                                           ├─ uses ── SheetSpec
                                                                                           ├─ uses ── ProcessPolicy
+                                                                                          └─ uses ── RuleBinding
 
 NestingRevision ── satisfies ── NestingRequest
 NestingRevision ── produces ── ArtifactRecord
@@ -114,7 +117,8 @@ uploaded
 
 1. 所有契约携带 `schema_version` 和稳定内容摘要；
 2. `ConfirmedDrawing`、`NestingRevision`、`ArtifactRecord`、`Decision` 产生后不可覆盖；
-3. 排板请求必须引用完整 `ConfirmedDrawing`、`SheetSpec` 和 `ProcessPolicy`；
+3. 新排板请求必须引用完整 `ConfirmedDrawing`、`SheetSpec`、`ProcessPolicy` 和
+   `RuleBinding`；历史请求可缺省规则绑定，但不得伪装成已绑定新规则；
 4. 未通过校验的排板不得进入交付；
 5. 未知/歧义图纸必须返回结构化阻塞，不能使用错误画像继续；
 6. 生产写入必须经过人工确认，保存目录必须由用户选择；
@@ -179,6 +183,24 @@ uploaded
   在隔离工作区复现；
 - 复现包不包含可执行代码，生产 Runtime 不消费包内代码，也不自动激活画像或
   策略；只有通过测试并经过人工批准、签名发布后的版本化能力才能进入 Runtime。
+
+### 规则版本与任务快照
+
+业务规则的唯一事实来源是 `rules/*.json` 版本文件：
+
+- `RuleVersion` 保存完整规则内容和稳定 `content_digest()`；
+- `RuleBinding` 固定 `ruleset_id + version + content_digest`；
+- 新任务在 `manifest.json` 中同时保存绑定和完整快照，并向 `NestingRequest`
+  写入同一绑定；
+- 重建运行时重新校验快照摘要，不匹配时以 `RULE_SNAPSHOT_INVALID` 失败关闭；
+- 当前活动规则通过 Agent contract 的 `active_rules` 暴露，提示词不再承担唯一
+  规则事实来源。
+
+详见 `docs/rule-versioning.md`。当前已完成 R1 的定义、绑定、快照与契约基础，
+桥切 V1、水刀/激光 W1 和多尺寸清单 L2 已由统一评分层读取；DXF 写图、编号门、
+排板结果 `NOTES` 与回读门禁已接入，原位干净重画、编号门、后处理硬约束以及
+CLI/HTTP 旧默认入口仍按后续迁移步骤接入。MCP/插件新任务的普通排板参数门已由
+`src/rule_gates.py` 根据任务固定规则执行。
 
 ## 9. 验收与里程碑
 

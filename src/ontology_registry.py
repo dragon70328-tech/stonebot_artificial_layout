@@ -47,6 +47,7 @@ from src.ontology_contracts import (
     Project,
 )
 from src.recognition_contracts import CandidateSnapshot, RecognitionFeedback
+from src.rule_contracts import RuleBinding, RuleVersion
 from src.spec_group_contracts import (
     SpecGroup,
     SpecGroupExtraction,
@@ -337,6 +338,16 @@ def build_default_registry() -> SchemaRegistry:
         description="桥切圆盘锯让刀策略",
     )
     registry.register_entity(
+        RuleVersion,
+        category="rules",
+        description="不可变、可校验的业务规则版本内容",
+    )
+    registry.register_entity(
+        RuleBinding,
+        category="rules",
+        description="任务固定的规则集版本与内容摘要",
+    )
+    registry.register_entity(
         SheetSpec,
         category="nesting",
         description="大板标称、可利用尺寸与让尺口径",
@@ -401,6 +412,7 @@ def build_default_registry() -> SchemaRegistry:
         ("Job", "produces", "NestingRevision", "many", False),
         ("Job", "produces", "SpecGroupExtraction", "many", False),
         ("Job", "produces", "CapabilityGap", "many", False),
+        ("Job", "pins", "RuleBinding", "one", True),
         ("DrawingSource", "produces", "DrawingRevision", "many", True),
         ("DrawingRevision", "produces", "RecognizedDrawing", "many", False),
         ("RecognizedDrawing", "contains", "RecognizedPanel", "many", False),
@@ -425,6 +437,8 @@ def build_default_registry() -> SchemaRegistry:
         ),
         ("NestingRequest", "uses", "SheetSpec", "one", True),
         ("NestingRequest", "uses", "ProcessPolicy", "one", True),
+        ("NestingRequest", "uses", "RuleBinding", "one", False),
+        ("RuleBinding", "references", "RuleVersion", "one", True),
         ("NestingRevision", "satisfies", "NestingRequest", "many", True),
         ("NestingRevision", "produces", "ArtifactRecord", "many", False),
         ("ArtifactRecord", "derived_from", "ArtifactRecord", "many", False),

@@ -38,6 +38,16 @@ class FakeService:
             "next_action": "stonebot_advance_until_gate",
         }
 
+    def generate_numbered_dxf(self, args):
+        return {
+            "ok": True,
+            "job_id": "job-numbered",
+            "workflow": "numbered_dxf",
+            "delivery_status": "saved",
+            "saved": True,
+            "artifact": "C:/delivery/source_numbered_原位.dxf",
+        }
+
     def list_jobs(self, args):
         return {"ok": True, "total": 1, "jobs": [{"job_id": "job-1"}]}
 
@@ -132,7 +142,7 @@ def test_dsh_plugin_exposes_localized_product_name():
         (plugin_root / "package.json").read_text(encoding="utf-8")
     )
 
-    assert manifest["version"] == "0.3.0"
+    assert manifest["version"] == "0.4.0"
     assert manifest["icon"] == "assets/stonebot_icon.png"
     assert manifest["exports"]["./client"] == "./client/client.js"
     assert manifest["exports"]["./preset"] == "./lib/preset.js"
@@ -211,7 +221,7 @@ def test_dsh_local_plugin_keeps_prompt_and_isolated_launcher(tmp_path):
     manifest = json.loads(
         (output / "package.json").read_text(encoding="utf-8")
     )
-    assert manifest["version"] == "0.3.0"
+    assert manifest["version"] == "0.4.0"
     assert (output / "prompts" / "stonebot.md").is_file()
 
 
@@ -263,6 +273,26 @@ def test_mcp_dispatches_guided_start_job():
     result = response["result"]
     assert result["isError"] is False
     assert result["structuredContent"]["current_gate"] == "drawing"
+
+
+def test_mcp_dispatches_numbered_dxf_only_without_nesting_parameters():
+    server = MCPServer(FakeService(), tool_profile="workflow")
+    response = server.handle(
+        {
+            "jsonrpc": "2.0",
+            "id": 37,
+            "method": "tools/call",
+            "params": {
+                "name": "stonebot_generate_numbered_dxf",
+                "arguments": {"dxf_path": "demo.dxf"},
+            },
+        }
+    )
+
+    result = response["result"]
+    assert result["isError"] is False
+    assert result["structuredContent"]["workflow"] == "numbered_dxf"
+    assert result["structuredContent"]["saved"] is True
 
 
 
@@ -585,6 +615,7 @@ def test_workflow_profile_exposes_only_guided_business_tools():
 
     assert names == set(TOOL_PROFILES["workflow"])
     assert "stonebot_start_job" in names
+    assert "stonebot_generate_numbered_dxf" in names
     assert "stonebot_advance_until_gate" in names
     assert "stonebot_extract_spec_groups" in names
     assert "stonebot_job_status" in names

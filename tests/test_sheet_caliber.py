@@ -105,3 +105,24 @@ def test_cli_caliber_agrees_with_api_when_usable_includes_oversize():
     assert spec.usable_width_mm == caliber.usable_w_mm == 3230
     assert spec.effective_width_mm == caliber.physical_w_mm == 3230
     assert spec.oversize_added_width_mm == caliber.allowance_w_mm == 0
+
+
+def test_sheet_spec_preserves_declared_oversize_when_usable_includes_it():
+    spec = SheetSpec(
+        nominal_width_mm=3200,
+        nominal_height_mm=1600,
+        usable_width_mm=3230,
+        usable_height_mm=1630,
+        thickness_mm=20,
+        oversize_enabled=True,
+        oversize_mode="total",
+        oversize_width_mm=30,
+        oversize_height_mm=30,
+        usable_includes_oversize=True,
+    )
+
+    assert spec.declared_oversize_added_width_mm == 30
+    assert spec.declared_oversize_added_height_mm == 30
+    assert spec.oversize_added_width_mm == 0
+    assert spec.effective_width_mm == 3230
+    assert spec.dimensions()["usable_includes_oversize"] is True

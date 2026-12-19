@@ -18,6 +18,9 @@ class FakePluginService:
     def analyze_drawing(self, args):
         return {"ok": True, "received": args}
 
+    def generate_numbered_dxf(self, args):
+        return {"ok": True, "received": args}
+
     def job_status(self, args):
         return {"ok": True, "received": args}
 
@@ -172,6 +175,30 @@ def test_remote_scope_disables_server_directory_picker(tmp_path):
 
     with pytest.raises(StonebotProtocolError, match="目录选择器"):
         scope.choose_output_directory({})
+
+
+def test_remote_numbered_dxf_requires_tenant_output_directory(tmp_path):
+    scope = _scope(tmp_path)
+    source = scope.tenant_root / "mcp_inputs" / "source.dxf"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"DXF")
+
+    with pytest.raises(StonebotProtocolError, match="目录选择器"):
+        scope.generate_numbered_dxf(
+            {"dxf_path": scope.remote_input_uri(source)}
+        )
+
+    result = scope.generate_numbered_dxf(
+        {
+            "dxf_path": scope.remote_input_uri(source),
+            "output_directory": "numbered",
+        }
+    )
+    assert result["received"]["tenant_id"] == "acme"
+    assert result["received"]["dxf_path"] == scope.remote_input_uri(source)
+    assert result["received"]["output_directory"] == (
+        "stonebot://remote-artifacts/numbered"
+    )
 
 
 def test_remote_scope_injects_tenant_for_list_jobs(tmp_path):

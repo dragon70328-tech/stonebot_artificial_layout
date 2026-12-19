@@ -466,7 +466,8 @@ def beam_layout(parts: list, sheet_w: float, sheet_h: float,
                 reuse_min_fill: float = _PATTERN_REUSE_MIN_FILL,
                 stats: dict | None = None,
                 progress=None,
-                certified: bool = False) -> list:
+                certified: bool = False,
+                candidate_key=None) -> list:
     """逐板束搜索排板，返回与 `_nest_single` 相同的 list[list[_Placement]]。
 
     beam_width：每层保留的部分布局数（越大越优越慢，CGR45 上 1000 约 40s）；
@@ -480,6 +481,8 @@ def beam_layout(parts: list, sheet_w: float, sheet_h: float,
     避免尾板互相卡死；两遍取较优者，不会比单遍差；
     certified：认证确定性模式——解除一切墙钟分支（time_budget_s 强制
     不限、多板尾解无 deadline），固定 beam_width 下搜索过程完全确定；
+    candidate_key：两遍尾板精修后的最终候选比较键；主引擎传入统一
+    RuleVersion 策略键，缺省时保持原有的板数优先兼容口径。
     其余参数与 `_nest_single` 同义。
     """
     if certified:
@@ -535,6 +538,12 @@ def beam_layout(parts: list, sheet_w: float, sheet_h: float,
                          pattern_reuse=pattern_reuse,
                          reuse_min_fill=reuse_min_fill, stats=stats,
                          certified=certified)
+    if candidate_key is not None:
+        return (
+            sheets2
+            if candidate_key(sheets2) <= candidate_key(sheets)
+            else sheets
+        )
     return sheets2 if len(sheets2) <= len(sheets) else sheets
 
 

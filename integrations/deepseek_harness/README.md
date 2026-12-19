@@ -27,7 +27,7 @@ python -X utf8 scripts\build_dsh_plugin.py `
 生成 `.tgz` 和展开目录后，通过 DSH 插件页的“添加插件”选择包，或使用官方命令：
 
 ```powershell
-dsh plugin --profile desktop add .\output\dsh_plugin_dist\dsh-stonebot-artificial-stone-layout-0.3.0.tgz
+dsh plugin --profile desktop add .\output\dsh_plugin_dist\dsh-stonebot-artificial-stone-layout-0.4.0.tgz
 ```
 
 插件不会覆盖 `standard` 默认预设；MCP client 位于 `stonebot` 预设内部，因此
@@ -76,6 +76,20 @@ stonebot_start_job
   -> stonebot_advance_until_gate（final）
 ```
 
+仅生成原位编号 DXF（不排板）：
+
+```text
+stonebot_generate_numbered_dxf(dxf_path=用户提供的 DXF)
+  -> 读图、审图、按原台面板内编号并生成原位 DXF
+  -> 本机原生目录选择窗口，由用户手动选择保存目录
+  -> 只交付原位编号 DXF
+```
+
+该入口不需要大板尺寸、厚度、加工方式、刀缝或旋转参数，也不会创建排板任务或
+排板 DXF。原位编号 DXF 会删除源图旧编号文字、文字标注和尺寸标注，再写入
+StoneBot 的居中编号与材料信息。远程 MCP 不能打开服务器本机目录选择器，必须
+由用户提供当前租户受控的 `output_directory`。
+
 RIVA / 规格组提取：
 
 ```text
@@ -89,7 +103,7 @@ stonebot_extract_spec_groups(preview_only=true)
   -> 原位 DXF 写出与回读验证
 ```
 
-`workflow` 工具档只包含上述闭环所需的 8 个工具；高级纠正、重排和制造诊断工具
+`workflow` 工具档只包含上述闭环所需的 9 个工具；高级纠正、重排和制造诊断工具
 留给 Codex 或 `compact` / `full` 工具档。
 
 ## 人工验收记录
@@ -110,11 +124,17 @@ stonebot_extract_spec_groups(preview_only=true)
   下方，点击后同窗口进入本地项目工作区和 `StoneBot` 预设；StoneBot 会话可见
   8 个 MCP 工具，随后新建的标准会话为 0 个 StoneBot MCP 工具，且默认预设仍为
   “标准模式”。
+- 0.3.1 新增纯原位编号入口后，`workflow` 工具档为 9 个工具。`CGR45.dxf`
+  在真实 DSH 会话中无需任何排板参数即可进入工具，识别 203 个台面板、306 个
+  孔洞并保留 203 个原图台面板内编号；原生保存目录窗口弹出后只保存原位编号
+  DXF，未生成排板 DXF。
 
 完整记录见
 [dsh-riva-acceptance-2026-12-16.md](../../docs/dsh-riva-acceptance-2026-12-16.md)
+、
+[dsh-native-plugin-acceptance-2026-12-16.md](../../docs/dsh-native-plugin-acceptance-2026-12-16.md)
 和
-[dsh-native-plugin-acceptance-2026-12-16.md](../../docs/dsh-native-plugin-acceptance-2026-12-16.md)。
+[dsh-numbered-dxf-only-acceptance-2026-12-16.md](../../docs/dsh-numbered-dxf-only-acceptance-2026-12-16.md)。
 
 ## 模板插件
 

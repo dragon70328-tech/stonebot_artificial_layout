@@ -51,6 +51,11 @@ from shapely.strtree import STRtree
 
 from src.models import Part, Sheet, NestingResult
 from src.nesting import _reflex_vertices, validate_nesting
+from src.nesting_policy import (
+    resolve_rule,
+    score_deepnest_placements,
+)
+from src.rule_contracts import RuleVersion
 
 EPS = 1e-6
 _OVERLAP_PATTERN = "T********"
@@ -852,6 +857,8 @@ def _improve_low_fill_sheets(
     max_subset: int = _LOW_FILL_MAX_SUBSET,
     max_rounds: int = _LOW_FILL_MAX_ROUNDS,
     stats: dict | None = None,
+    rule: RuleVersion | None = None,
+    process_class: str = "waterjet_laser",
 ) -> list:
     """有界低填充板重排（改进计划 Step 2）。
 
@@ -902,6 +909,7 @@ def _improve_low_fill_sheets(
     accepted_rounds = 0
     budget_exhausted = False
     attempt_limit_hit = False
+    active_rule = resolve_rule(rule)
 
     def _selection_candidates(layout: list) -> list[list[int]]:
         n = len(layout)
@@ -996,7 +1004,13 @@ def _improve_low_fill_sheets(
                 if len(retry) > target_sheets:
                     continue
                 candidate_layout = kept + retry
-                key = (len(candidate_layout), _compactness(candidate_layout))
+                key = score_deepnest_placements(
+                    candidate_layout,
+                    sheet_width=sheet_w,
+                    sheet_height=sheet_h,
+                    process_class=process_class,
+                    rule=active_rule,
+                ).key
                 if best_key is None or key < best_key:
                     best_key = key
                     best_layout = candidate_layout
@@ -1107,7 +1121,9 @@ def nest_parts_deepnest(parts: list, sheet_width: float, sheet_height: float,
                         low_fill_rework: bool = False,
                         low_fill_threshold: float = 0.6,
                         stats: dict | None = None,
-                        progress=None) -> NestingResult:
+                        progress=None,
+                        rule: RuleVersion | None = None,
+                        process_class: str = "waterjet_laser") -> NestingResult:
     """DeepNest 风格排板入口。
 
     ``configs`` 现在会实际驱动排序、放置准则、候选顺序和凹角候选搜索；
@@ -1121,6 +1137,7 @@ def nest_parts_deepnest(parts: list, sheet_width: float, sheet_height: float,
     if not parts:
         raise ValueError("DeepNest 排板需要至少一个零件")
 
+    active_rule = resolve_rule(rule)
     candidate_mode = _normalize_candidate_mode(candidate_mode)
     search_configs = _expand_search_configs(
         configs,
@@ -1136,6 +1153,9 @@ def nest_parts_deepnest(parts: list, sheet_width: float, sheet_height: float,
             "deepnest_low_fill_rework": bool(low_fill_rework),
             "deepnest_low_fill_threshold": float(low_fill_threshold),
             "deepnest_candidate_mode": candidate_mode,
+            "strategy_policy_id": (
+                active_rule.strategy_policy_for(process_class).policy_id
+            ),
         })
     cache: dict = {}
     best_pl = None
@@ -1161,7 +1181,13 @@ def nest_parts_deepnest(parts: list, sheet_width: float, sheet_height: float,
                                  candidate_order=order,
                                  use_reflex=reflex,
                                  candidate_mode=candidate_mode)
-        key = (len(sheets_pl), _compactness(sheets_pl))
+        key = score_deepnest_placements(
+            sheets_pl,
+            sheet_width=sheet_width,
+            sheet_height=sheet_height,
+            process_class=process_class,
+            rule=active_rule,
+        ).key
         if best_key is None or key < best_key:
             best_key = key
             best_pl = sheets_pl
@@ -1191,6 +1217,8 @@ def nest_parts_deepnest(parts: list, sheet_width: float, sheet_height: float,
                 configs=search_configs,
                 improve_budget=remaining_budget,
                 stats=stats,
+                rule=active_rule,
+                process_class=process_class,
             )
 
     placed_count = sum(len(sheet) for sheet in (best_pl or []))

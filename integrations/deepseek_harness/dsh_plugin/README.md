@@ -30,7 +30,7 @@ python -X utf8 scripts\build_dsh_plugin.py `
 Install the generated `.tgz` into the DSH profile where the icon should appear:
 
 ```powershell
-dsh plugin --profile desktop add .\output\dsh_plugin_dist\dsh-stonebot-artificial-stone-layout-0.3.0.tgz
+dsh plugin --profile desktop add .\output\dsh_plugin_dist\dsh-stonebot-artificial-stone-layout-0.3.1.tgz
 ```
 
 The committed template resolves paths from `STONEBOT_PYTHON`,

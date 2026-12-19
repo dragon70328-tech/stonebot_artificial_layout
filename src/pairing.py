@@ -23,10 +23,14 @@ from src.deepnest_engine import (
     _first_part_left_placement,
     _find_placement,
     _make_sort_key,
-    _compactness,
     _ARBITRARY_ROTATION_STEP,
 )
 from src.nesting import validate_nesting
+from src.nesting_policy import (
+    resolve_rule,
+    score_deepnest_placements,
+)
+from src.rule_contracts import RuleVersion
 
 EPS = 1e-6
 
@@ -334,10 +338,13 @@ def nest_parts_deepnest_paired(
     first_part_left_edge: bool = False,
     rotation_step: float = _ARBITRARY_ROTATION_STEP,
     progress=None,
+    rule: RuleVersion | None = None,
+    process_class: str = "waterjet_laser",
 ) -> NestingResult:
     if not parts:
         raise ValueError("paired DeepNest nesting requires at least one part")
 
+    active_rule = resolve_rule(rule)
     units = build_pairing_units(parts)
     cache: dict = {}
     order_names = ["area", "short", "long", "jitter"]
@@ -352,7 +359,13 @@ def nest_parts_deepnest_paired(
             rotations, arbitrary_rotation, rotation_step,
             first_part_left_edge, sort_key,
         )
-        key = (len(sheets_pl), _compactness(sheets_pl))
+        key = score_deepnest_placements(
+            sheets_pl,
+            sheet_width=sheet_width,
+            sheet_height=sheet_height,
+            process_class=process_class,
+            rule=active_rule,
+        ).key
         if best_key is None or key < best_key:
             best_key = key
             best_pl = sheets_pl

@@ -1,7 +1,7 @@
-"""原位 DXF = 源图副本 + 重分层 + 加编号。
+"""原位 DXF = 源图副本 + 去旧标注 + 重分层 + 加编号。
 
-要求：原图的尺寸标注、文字说明、填充、单位与精度必须原样保留；
-没有分层的图纸要按语义重新分层；不同材料用不同颜色实线并注明厚度。
+要求：移除源图旧编号文字、文字说明和尺寸标注，保留几何、填充、单位与
+精度；没有分层的图纸按语义重新分层，并由 StoneBot 写入新编号和材料说明。
 """
 
 from __future__ import annotations
@@ -78,20 +78,28 @@ def _numbered(tmp_path: Path):
     return source, output, parts, ezdxf.readfile(output)
 
 
-def test_source_annotations_and_fills_are_preserved(tmp_path):
-    _source_path, _output, _parts, doc = _numbered(tmp_path)
+def test_source_annotations_and_dimensions_are_removed_while_fill_is_kept(
+    tmp_path,
+):
+    source_path, _output, _parts, doc = _numbered(tmp_path)
     msp = doc.modelspace()
 
     # 单位与精度随源文件保留
     assert doc.header["$INSUNITS"] == 4
     assert doc.header["$DIMDEC"] == 2
 
-    # 尺寸标注、文字说明、填充都还在，且已归到标准图层
-    assert [e.dxftype() for e in msp.query('*[layer=="DIMENSIONS"]')] == [
-        "DIMENSION"
-    ]
-    text_layer = [e.dxftype() for e in msp.query('*[layer=="TEXT"]')]
-    assert "TEXT" in text_layer
+    # 源图旧尺寸、旧文字和旧编号都不再写入原位文件；源文件本身不变
+    assert list(msp.query("DIMENSION")) == []
+    assert list(msp.query('*[layer=="DIMENSIONS"]')) == []
+    assert list(msp.query("*[layer=='TEXT']")) == []
+    assert list(msp.query("MTEXT")) == []
+    assert all(
+        entity.dxf.text != "台面 20mm 厚，圆边"
+        for entity in msp.query("TEXT")
+    )
+    assert len(list(ezdxf.readfile(source_path).modelspace().query("DIMENSION"))) == 1
+
+    # 几何与填充仍保留
     assert [e.dxftype() for e in msp.query('*[layer=="HATCH"]')] == ["HATCH"]
 
 

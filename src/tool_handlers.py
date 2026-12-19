@@ -34,6 +34,7 @@ from src.dxf_reader import extract_closed_entity_candidates, read_dxf
 from src.dxf_writer import write_nested_dxf, write_numbered_parts_dxf
 from src.job_context import JobContext
 from src.numbering import assign_numbers
+from src.nesting_notes import build_nesting_notes
 from src.nesting_revisions import (
     build_nesting_request,
     build_nesting_revision,
@@ -478,6 +479,7 @@ def _nest_parts(ctx: JobContext, args: dict[str, Any]) -> dict[str, Any]:
         low_fill_threshold=low_fill_threshold,
         candidate_mode=candidate_mode,
         saw_clearance_mm=saw_clearance_mm,
+        rule=ctx.rule_version,
     )
     ctx.nesting_outcome = outcome
     ctx.result = outcome.result
@@ -488,6 +490,7 @@ def _nest_parts(ctx: JobContext, args: dict[str, Any]) -> dict[str, Any]:
         "yield_rate": round(ctx.result.yield_rate, 2),
         "elapsed_seconds": round(outcome.elapsed_seconds, 1),
         "certified": bool(optimizer_stats.get("certified")),
+        "strategy_policy_id": optimizer_stats.get("strategy_policy_id"),
         "revision": revision_info,
     }
     hazards = optimizer_stats.get("determinism_hazards")
@@ -593,7 +596,42 @@ def _write_dxf(ctx: JobContext, args: dict[str, Any]) -> dict[str, Any]:
         if active_revision is not None
         else ctx.result
     )
-    write_nested_dxf(deliverable, path, unit_system=ctx.unit.value)
+    if active_revision is not None:
+        notes_request = active_revision.request
+        notes_lines = build_nesting_notes(
+            deliverable,
+            rule_version=ctx.rule_version,
+            rule_binding=notes_request.rule_binding,
+            sheet_spec=notes_request.sheet,
+            process_policy=notes_request.process,
+            nesting_profile=None,
+            active_revision_id=active_revision.revision_id,
+            request_id=notes_request.request_id,
+            algorithm=active_revision.algorithm,
+            seed=notes_request.seed,
+            optimizer=(
+                notes_request.feedback.get("optimizer")
+                if isinstance(notes_request.feedback, dict)
+                else None
+            ),
+        )
+    else:
+        notes_lines = build_nesting_notes(
+            deliverable,
+            rule_version=ctx.rule_version,
+            rule_binding=ctx.rule_binding,
+            sheet_spec=ctx.sheet_spec,
+            process_policy=ctx.process_policy,
+            nesting_profile=ctx.nesting_profile,
+            active_revision_id=ctx.active_revision_id,
+            seed=ctx.seed,
+        )
+    write_nested_dxf(
+        deliverable,
+        path,
+        unit_system=ctx.unit.value,
+        notes_lines=notes_lines,
+    )
     # 回读门禁：写出的 DXF 必须能读回且与期望布局逐件一致，
     # 否则删除文件并拒绝交付（fail closed）。
     expected_sheets = (
@@ -601,7 +639,11 @@ def _write_dxf(ctx: JobContext, args: dict[str, Any]) -> dict[str, Any]:
         if active_revision is not None
         else sheets_payload_from_result(ctx.result)
     )
-    readback_errors = verify_nested_dxf(path, expected_sheets)
+    readback_errors = verify_nested_dxf(
+        path,
+        expected_sheets,
+        expected_notes=notes_lines,
+    )
     if readback_errors:
         Path(path).unlink(missing_ok=True)
         raise ValueError(
@@ -610,7 +652,11 @@ def _write_dxf(ctx: JobContext, args: dict[str, Any]) -> dict[str, Any]:
             + "; ".join(readback_errors[:3])
         )
     ctx.nested_dxf_path = Path(path)
-    return {"path": path, "sheets": ctx.result.total_sheets}
+    return {
+        "path": path,
+        "sheets": ctx.result.total_sheets,
+        "notes_lines": len(notes_lines),
+    }
 
 
 def _write_report(ctx: JobContext, args: dict[str, Any]) -> dict[str, Any]:
@@ -624,10 +670,10 @@ def _write_report(ctx: JobContext, args: dict[str, Any]) -> dict[str, Any]:
         nominal_size = (spec.nominal_width_mm, spec.nominal_height_mm)
         usable_size = (spec.usable_width_mm, spec.usable_height_mm)
         sheet_oversize = (
-            spec.oversize_added_width_mm,
-            spec.oversize_added_height_mm,
+            spec.declared_oversize_added_width_mm,
+            spec.declared_oversize_added_height_mm,
         )
-        usable_includes_oversize = usable_size[0] > spec.nominal_width_mm
+        usable_includes_oversize = spec.usable_includes_oversize
     else:
         nominal_size = (ctx.width_mm, ctx.height_mm)
         usable_size = (ctx.width_mm, ctx.height_mm)

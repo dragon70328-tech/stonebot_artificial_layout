@@ -21,7 +21,16 @@ from shapely import affinity
 from shapely.geometry import Point, Polygon
 
 from src.models import Part, Sheet, NestingResult
-from src.saw_process import saw_ranking_key
+from src.nesting_policy import (
+    placement_edge_score,
+    placement_manufacturability_score,
+    placement_non_guillotine_sheets,
+    placement_through_cut_score,
+    placement_weakest_sheet_area,
+    resolve_rule,
+    score_bridge_placements,
+)
+from src.rule_contracts import RuleVersion
 
 _DEFAULT_ROTATIONS = (0, 90, 180, 270)
 EPS = 1e-6
@@ -566,9 +575,7 @@ def _weakest_sheet_area(sheets_pl: list) -> float:
     板数相同的两个布局总浪费相同（总零件面积固定），所以"最弱板更轻"并不浪费
     材料，而是代表回看更容易把它并掉——作为尾板可并性的代理指标。
     """
-    if not sheets_pl:
-        return 0.0
-    return min(_sheet_used_area(s) for s in sheets_pl)
+    return placement_weakest_sheet_area(sheets_pl)
 
 
 def _placement_non_guillotine_sheets(sheets_pl: list) -> int:
@@ -579,55 +586,35 @@ def _placement_non_guillotine_sheets(sheets_pl: list) -> int:
     conservative for irregular parts and matches the public manufacturing
     metric reported after post-processing.
     """
-    from src.rect_nesting import rectangles_are_guillotine
-
-    count = 0
-    for sheet_pl in sheets_pl:
-        rectangles = []
-        for placement in sheet_pl:
-            min_x, min_y, max_x, max_y = placement.poly.bounds
-            rectangles.append(
-                (
-                    min_x,
-                    min_y,
-                    max_x - min_x,
-                    max_y - min_y,
-                )
-            )
-        if not rectangles_are_guillotine(rectangles):
-            count += 1
-    return count
+    return placement_non_guillotine_sheets(sheets_pl)
 
 
-def _layout_key(sheets_pl: list, *, manufacture_score: float,
-                compact: float,
-                saw_key: tuple[float, float, float, float] | None = None) -> tuple:
-    """布局择优键：板数 → 通刀板数 → 圆盘锯 → 制造评分 → 尾板 → 紧凑度。
+def _layout_key(
+    sheets_pl: list,
+    *,
+    manufacture_score: float | None = None,
+    compact: float | None = None,
+    saw_key: tuple[float, ...] | None = None,
+    sheet_width: float | None = None,
+    sheet_height: float | None = None,
+    saw_clearance_mm: float | None = None,
+    rule: RuleVersion | None = None,
+) -> tuple:
+    """V1 布局择优键；统一委托 ``nesting_policy`` 计算。
 
-    板数是离散目标且有平台期，真正决定能否少一张板的是"最弱的那张板能不能被
-    并掉"。为了同时守住最少材料和桥切便利，板数之后先比较非通刀板数量，再
-    比较推边/通切综合评分；最弱板面积只在这些加工指标相同后作为减板潜力代理。
-
-    ``saw_key`` 只在用户提供圆盘锯直径时参与。它位于总板数之后、其他所有
-    偏好之前，因此只会在同板数方案间择优，绝不自动增加大板。
+    顺序由任务固定的 ``RuleVersion`` 决定。未给板尺寸时省略出材率和自动
+    制造评分，仅保留旧调用可用的板数/尾板/紧凑度等指标。
     """
-    non_guillotine_sheets = _placement_non_guillotine_sheets(sheets_pl)
-    if saw_key is not None:
-        return (
-            len(sheets_pl),
-            *saw_key,
-            non_guillotine_sheets,
-            -manufacture_score,
-            _weakest_sheet_area(sheets_pl),
-            compact,
-        )
-    return (
-        len(sheets_pl),
-        non_guillotine_sheets,
-        -manufacture_score,
-        _weakest_sheet_area(sheets_pl),
-        compact,
-    )
+    return score_bridge_placements(
+        sheets_pl,
+        sheet_width=sheet_width,
+        sheet_height=sheet_height,
+        saw_clearance_mm=saw_clearance_mm,
+        saw_key=saw_key,
+        manufacture_score=manufacture_score,
+        compact=compact,
+        rule=rule,
+    ).key
 
 
 # 大邻域搜索的确定性预算：迭代数与连续无改进轮数优先，墙钟预算退化为护栏。
@@ -637,7 +624,7 @@ _LNS_DEFAULT_PATIENCE = 12
 # 桥切排板算法版本：任何影响布局结果的逻辑改动都要 bump，
 # 认证确定性模式把它写进 NestingRequest 快照（digest 血缘），
 # 同一版本 + 同一输入 + 同一依赖环境 ⇒ 结果逐位一致。
-ALGORITHM_VERSION = "bridge-2026-11-26.1"
+ALGORITHM_VERSION = "bridge-2026-12-17.1"
 
 
 def _sheet_outer_area(pls: list) -> float:
@@ -699,7 +686,8 @@ def _compress_sheets(sheets_pl: list, sheet_w: float, sheet_h: float,
                      fill_cap: float = _COMPRESS_FILL_CAP,
                      beam_width: int = 150,
                      beam_part_cap: int = 60,
-                     stats: dict | None = None) -> list:
+                     stats: dict | None = None,
+                     rule: RuleVersion | None = None) -> list:
     """显式压缩：把 k 张最低填充板**联合重排进 k-1 张**（硬上限）。
 
     与 LNS 里那次"顺带压缩"的区别：`_lns_improve` 的判定是 `len(got) <= k`，
@@ -764,7 +752,13 @@ def _compress_sheets(sheets_pl: list, sheet_w: float, sheet_h: float,
                     try:
                         got = beam_layout(sub, sheet_w, sheet_h, cache,
                                           beam_width=beam_width,
-                                          rotations=rotations, min_gap=min_gap)
+                                          rotations=rotations, min_gap=min_gap,
+                                          candidate_key=lambda layout: _layout_key(
+                                              layout,
+                                              sheet_width=sheet_w,
+                                              sheet_height=sheet_h,
+                                              rule=rule,
+                                          ))
                     except ValueError:
                         got = None
                     if got is not None and len(got) <= k - 1:
@@ -800,7 +794,8 @@ def _lns_improve(sheets_pl: list, sheet_w: float, sheet_h: float,
                  max_iterations: int | None = _LNS_DEFAULT_ITERATIONS,
                  patience: int | None = _LNS_DEFAULT_PATIENCE,
                  saw_clearance_mm: float | None = None,
-                 stats: dict | None = None) -> list:
+                 stats: dict | None = None,
+                 rule: RuleVersion | None = None) -> list:
     """大邻域搜索：反复拆除利用率偏低的若干张板并重排，
     同数重排提升填充集中度（中性移动），偶尔直接压缩板数。
 
@@ -817,14 +812,15 @@ def _lns_improve(sheets_pl: list, sheet_w: float, sheet_h: float,
 
     rng = random.Random(seed)
     sheet_area = sheet_w * sheet_h
+    active_rule = resolve_rule(rule)
 
     def candidate_key(layout: list) -> tuple:
-        if saw_clearance_mm is None:
-            return (len(layout), -_concentration(layout))
-        return (
-            len(layout),
-            saw_ranking_key(layout, saw_clearance_mm),
-            -_concentration(layout),
+        return _layout_key(
+            layout,
+            sheet_width=sheet_w,
+            sheet_height=sheet_h,
+            saw_clearance_mm=saw_clearance_mm,
+            rule=active_rule,
         )
 
     cur = warm_start if warm_start is not None else sheets_pl
@@ -866,7 +862,8 @@ def _lns_improve(sheets_pl: list, sheet_w: float, sheet_h: float,
                     got = beam_layout(
                         sub, sheet_w, sheet_h, cache,
                         beam_width=sub_beam_width, rotations=rotations,
-                        min_gap=min_gap)
+                        min_gap=min_gap,
+                        candidate_key=candidate_key)
                 except ValueError:
                     got = None
                 beam_cache[sig] = got
@@ -1015,79 +1012,43 @@ def validate_nesting(result: NestingResult, sheet_w: float, sheet_h: float,
 
 def _compactness(result: NestingResult) -> float:
     """紧凑度：各板最高占用点之和，越小越好（用于同板数时择优）"""
-    total = 0.0
-    for sheet in result.sheets:
-        top = max((p.outer_polygon.bounds[3] for p in sheet.parts),
-                  default=0.0)
-        total += top
-    return total
+    return sum(
+        max(
+            (float(p.outer_polygon.bounds[3]) for p in sheet.parts),
+            default=0.0,
+        )
+        for sheet in result.sheets
+    )
 
 
 def _placement_edge_score(sheets_pl: list, sheet_w: float, sheet_h: float,
                           tol: float = 1.0) -> float:
     """零件外轮廓与板边贴靠总长度。"""
-    total = 0.0
-    for pls in sheets_pl:
-        for pl in pls:
-            coords = list(pl.poly.exterior.coords)
-            for (x0, y0), (x1, y1) in zip(coords, coords[1:]):
-                if abs(y0 - y1) <= tol:
-                    length = abs(x1 - x0)
-                    y = (y0 + y1) / 2.0
-                    if y <= tol or abs(y - sheet_h) <= tol:
-                        total += length
-                elif abs(x0 - x1) <= tol:
-                    length = abs(y1 - y0)
-                    x = (x0 + x1) / 2.0
-                    if x <= tol or abs(x - sheet_w) <= tol:
-                        total += length
-    return total
+    return placement_edge_score(
+        sheets_pl,
+        sheet_w,
+        sheet_h,
+        tol=tol,
+    )
 
 
 def _placement_through_cut_score(sheets_pl: list,
                                  snap_tol: float = 2.0) -> float:
     """同板内共线直边的对齐总长度，用于评估一刀通切潜力。"""
-    total = 0.0
-    for pls in sheets_pl:
-        for orientation in ("vertical", "horizontal"):
-            edges = []
-            for pl in pls:
-                coords = list(pl.poly.exterior.coords)
-                for (x0, y0), (x1, y1) in zip(coords, coords[1:]):
-                    if orientation == "vertical" and abs(x0 - x1) <= 0.05:
-                        edges.append((min(y0, y1), max(y0, y1), x0, id(pl)))
-                    elif orientation == "horizontal" and abs(y0 - y1) <= 0.05:
-                        edges.append((min(x0, x1), max(x0, x1), y0, id(pl)))
-            if len(edges) < 2:
-                continue
-            edges.sort(key=lambda edge: edge[2])
-            clusters = []
-            current = [edges[0]]
-            for edge in edges[1:]:
-                if edge[2] - current[-1][2] < snap_tol:
-                    current.append(edge)
-                else:
-                    if len(current) >= 2:
-                        clusters.append(current)
-                    current = [edge]
-            if len(current) >= 2:
-                clusters.append(current)
-
-            for cluster in clusters:
-                owners = {edge[3] for edge in cluster}
-                if len(owners) < 2:
-                    continue
-                total += sum(edge[1] - edge[0] for edge in cluster)
-    return total
+    return placement_through_cut_score(
+        sheets_pl,
+        snap_tol=snap_tol,
+    )
 
 
 def _placement_manufacturability_score(sheets_pl: list,
                                        sheet_w: float,
                                        sheet_h: float) -> float:
     """靠边 + 通切 综合制造评分，越大越好。"""
-    return (
-        _placement_edge_score(sheets_pl, sheet_w, sheet_h)
-        + _placement_through_cut_score(sheets_pl)
+    return placement_manufacturability_score(
+        sheets_pl,
+        sheet_w,
+        sheet_h,
     )
 
 
@@ -1116,7 +1077,8 @@ def nest_parts(parts: list, sheet_width: float, sheet_height: float,
                pattern_reuse: int = 4,
                stats: dict | None = None,
                saw_clearance_mm: float | None = None,
-               certified: bool = False) -> NestingResult:
+               certified: bool = False,
+               rule: RuleVersion | None = None) -> NestingResult:
     """排板主入口：多轮贪心 + 多次试验取最优。
 
     configs：可选，自定义 [(排序键, 评分模式, 种子)] 列表；
@@ -1149,6 +1111,20 @@ def nest_parts(parts: list, sheet_width: float, sheet_height: float,
     best_key = None
     best_pl_global = None
     cache: dict = {}
+    active_rule = resolve_rule(rule)
+    if stats is not None:
+        stats["strategy_policy_id"] = (
+            active_rule.strategy_policy_for("bridge").policy_id
+        )
+
+    def _policy_layout_key(layout: list) -> tuple:
+        return _layout_key(
+            layout,
+            sheet_width=sheet_width,
+            sheet_height=sheet_height,
+            saw_clearance_mm=saw_clearance_mm,
+            rule=active_rule,
+        )
 
     if certified and stats is not None:
         stats["certified_mode"] = True
@@ -1243,6 +1219,7 @@ def nest_parts(parts: list, sheet_width: float, sheet_height: float,
                     reuse_min_fill=0.65 if fixed_orientation else 0.80,
                     stats=stats,
                     certified=certified,
+                    candidate_key=_policy_layout_key,
                 )
                 candidates.append(("beam", beam_pl))
                 if stats is not None:
@@ -1275,23 +1252,10 @@ def nest_parts(parts: list, sheet_width: float, sheet_height: float,
                 candidates,
                 key=lambda item: _layout_key(
                     item[1],
-                    manufacture_score=_placement_manufacturability_score(
-                        item[1],
-                        sheet_width,
-                        sheet_height,
-                    ),
-                    compact=sum(
-                        max(
-                            (placement.poly.bounds[3] for placement in sheet),
-                            default=0.0,
-                        )
-                        for sheet in item[1]
-                    ),
-                    saw_key=(
-                        saw_ranking_key(item[1], saw_clearance_mm)
-                        if saw_clearance_mm is not None
-                        else None
-                    ),
+                    sheet_width=sheet_width,
+                    sheet_height=sheet_height,
+                    saw_clearance_mm=saw_clearance_mm,
+                    rule=active_rule,
                 ),
             )
             if stats is not None:
@@ -1381,20 +1345,12 @@ def nest_parts(parts: list, sheet_width: float, sheet_height: float,
                                      rotations=rotations,
                                      first_part_left_edge=first_part_left_edge,
                                      min_gap=min_gap)
-            compact = sum(max((pl.poly.bounds[3] for pl in pls), default=0.0)
-                          for pls in sheets_pl)
-            manufacture_score = _placement_manufacturability_score(
-                sheets_pl, sheet_width, sheet_height
-            )
             key = _layout_key(
                 sheets_pl,
-                manufacture_score=manufacture_score,
-                compact=compact,
-                saw_key=(
-                    saw_ranking_key(sheets_pl, saw_clearance_mm)
-                    if saw_clearance_mm is not None
-                    else None
-                ),
+                sheet_width=sheet_width,
+                sheet_height=sheet_height,
+                saw_clearance_mm=saw_clearance_mm,
+                rule=active_rule,
             )
             if trial_best_key is None or key < trial_best_key:
                 trial_best_key = key
@@ -1437,21 +1393,14 @@ def nest_parts(parts: list, sheet_width: float, sheet_height: float,
                 min_gap=min_gap, time_budget_s=beam_time_limit,
                 greedy_fallback=_beam_greedy_fallback,
                 pattern_reuse=pattern_reuse, stats=stats,
-                certified=certified)
-            compact = sum(max((pl.poly.bounds[3] for pl in pls), default=0.0)
-                          for pls in beam_pl)
-            manufacture_score = _placement_manufacturability_score(
-                beam_pl, sheet_width, sheet_height
-            )
+                certified=certified,
+                candidate_key=_policy_layout_key)
             key = _layout_key(
                 beam_pl,
-                manufacture_score=manufacture_score,
-                compact=compact,
-                saw_key=(
-                    saw_ranking_key(beam_pl, saw_clearance_mm)
-                    if saw_clearance_mm is not None
-                    else None
-                ),
+                sheet_width=sheet_width,
+                sheet_height=sheet_height,
+                saw_clearance_mm=saw_clearance_mm,
+                rule=active_rule,
             )
             if trial_best_key is None or key < trial_best_key:
                 trial_best_key = key
@@ -1480,7 +1429,8 @@ def nest_parts(parts: list, sheet_width: float, sheet_height: float,
                                        if improve_patience is None
                                        else improve_patience),
                                    saw_clearance_mm=saw_clearance_mm,
-                                   stats=stats)
+                                   stats=stats,
+                                   rule=active_rule)
 
         if compress:
             before = len(best_pl)
@@ -1488,7 +1438,8 @@ def nest_parts(parts: list, sheet_width: float, sheet_height: float,
                 best_pl, sheet_width, sheet_height, cache,
                 rotations=rotations,
                 first_part_left_edge=first_part_left_edge,
-                min_gap=min_gap, stats=stats)
+                min_gap=min_gap, stats=stats,
+                rule=active_rule)
             if stats is not None:
                 stats.setdefault("compress_sheets_before", before)
                 stats["compress_sheets_after"] = len(best_pl)
@@ -1507,21 +1458,12 @@ def nest_parts(parts: list, sheet_width: float, sheet_height: float,
         if errors:
             raise RuntimeError("排板结果校验失败：" + "; ".join(errors))
 
-        trial_manufacture_score = _placement_manufacturability_score(
-            best_pl, sheet_width, sheet_height
-        )
-        trial_key = (
-            result.total_sheets,
-            *(
-                saw_ranking_key(best_pl, saw_clearance_mm)
-                if saw_clearance_mm is not None
-                else ()
-            ),
-            _placement_non_guillotine_sheets(best_pl),
-            -trial_manufacture_score,
-            min((sum(p.area for p in s.parts) for s in result.sheets),
-                default=0.0),
-            _compactness(result),
+        trial_key = _layout_key(
+            best_pl,
+            sheet_width=sheet_width,
+            sheet_height=sheet_height,
+            saw_clearance_mm=saw_clearance_mm,
+            rule=active_rule,
         )
         if best_key is None or trial_key < best_key:
             best_key = trial_key

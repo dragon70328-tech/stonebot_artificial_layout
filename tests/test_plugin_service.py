@@ -6,6 +6,7 @@ from xml.etree import ElementTree
 from zipfile import ZipFile
 
 from PIL import Image
+import pytest
 
 from src.drawing_profile import analyze_drawing
 from src.plugin_service import PluginJobService, StonebotProtocolError
@@ -17,6 +18,28 @@ FIXTURE = (
     / "dxf"
     / "雪花白洗手台（小利）1.8.dxf"
 )
+
+
+def _bridge_config(job_id: str | None = None, **overrides) -> dict:
+    config = {
+        "width_mm": 3200,
+        "height_mm": 1600,
+        "thickness_mm": 20,
+        "process": "bridge",
+        "kerf_mm": 5,
+        "rotation_degrees": [0, 90, 180, 270],
+        "free_rotation": False,
+        "oversize_width_mm": 0,
+        "oversize_height_mm": 0,
+        "usable_includes_oversize": False,
+        "circular_saw_enabled": False,
+        "profile": "min_sheets",
+        "quick": True,
+    }
+    if job_id is not None:
+        config["job_id"] = job_id
+    config.update(overrides)
+    return config
 
 
 def test_plugin_service_preserves_label_ownership_from_drawing(tmp_path):
@@ -57,17 +80,13 @@ def test_plugin_service_persists_circular_saw_policy(tmp_path):
         }
     )
     service.configure_nesting(
-        {
-            "job_id": analyzed["job_id"],
-            "width_mm": 3200,
-            "height_mm": 1600,
-            "thickness_mm": 20,
-            "process": "bridge",
-            "kerf_mm": 5,
-            "circular_saw_diameter_mm": 350,
-            "saw_plunge_extra_mm": 2,
-            "profile": "min_sheets",
-        }
+        _bridge_config(
+            analyzed["job_id"],
+            circular_saw_enabled=True,
+            circular_saw_diameter_mm=350,
+            saw_plunge_extra_mm=2,
+            saw_safety_margin_mm=0,
+        )
     )
 
     runtime, _manifest = service._runtime_and_manifest(analyzed["job_id"])
@@ -76,6 +95,65 @@ def test_plugin_service_persists_circular_saw_policy(tmp_path):
 
     assert clearance.plunge_depth_mm == 22
     assert round(clearance.clearance_mm, 3) == 84.947
+
+
+def test_configure_nesting_requires_explicit_bridge_saw_decision(tmp_path):
+    service = PluginJobService(tmp_path)
+    analyzed = service.analyze_drawing(
+        {"dxf_path": str(FIXTURE), "project_id": "saw-decision-required"}
+    )
+    config = _bridge_config(analyzed["job_id"])
+    config.pop("circular_saw_enabled")
+
+    with pytest.raises(StonebotProtocolError) as exc:
+        service.configure_nesting(config)
+
+    assert exc.value.code == "SAW_DECISION_REQUIRED"
+    assert exc.value.details["missing"] == ["circular_saw_enabled"]
+    assert service.job_status(
+        {"job_id": analyzed["job_id"]}
+    )["nesting_configured"] is False
+
+
+def test_configure_nesting_enabled_saw_requires_all_parameters(tmp_path):
+    service = PluginJobService(tmp_path)
+    analyzed = service.analyze_drawing(
+        {"dxf_path": str(FIXTURE), "project_id": "saw-params-required"}
+    )
+
+    with pytest.raises(StonebotProtocolError) as exc:
+        service.configure_nesting(
+            _bridge_config(
+                analyzed["job_id"],
+                circular_saw_enabled=True,
+                circular_saw_diameter_mm=350,
+            )
+        )
+
+    assert exc.value.code == "SAW_PARAMETERS_REQUIRED"
+    assert exc.value.details["missing"] == [
+        "saw_plunge_extra_mm",
+        "saw_safety_margin_mm",
+    ]
+
+
+def test_configure_nesting_waterjet_accepts_explicit_zero_kerf(tmp_path):
+    service = PluginJobService(tmp_path)
+    analyzed = service.analyze_drawing(
+        {"dxf_path": str(FIXTURE), "project_id": "waterjet-zero-kerf"}
+    )
+
+    configured = service.configure_nesting(
+        _bridge_config(
+            analyzed["job_id"],
+            process="waterjet",
+            kerf_mm=0,
+            profile="waterjet",
+        )
+    )
+
+    assert configured["nesting_configured"] is True
+    assert configured["summary"]["process"] == "waterjet"
 
 
 def test_plugin_service_runs_drawing_to_final_artifacts(tmp_path):
@@ -97,18 +175,7 @@ def test_plugin_service_runs_drawing_to_final_artifacts(tmp_path):
     assert analyzed["artifacts"] == {}
     job_id = analyzed["job_id"]
 
-    configured = service.configure_nesting(
-        {
-            "job_id": job_id,
-            "width_mm": 3200,
-            "height_mm": 1600,
-            "thickness_mm": 20,
-            "process": "bridge",
-            "kerf_mm": 5,
-            "profile": "min_sheets",
-            "quick": True,
-        }
-    )
+    configured = service.configure_nesting(_bridge_config(job_id))
     assert configured["nesting_configured"] is True
     assert configured["summary"]["process"] == "bridge"
 
@@ -217,18 +284,7 @@ def test_plugin_service_generates_reusable_artificial_stone_textures(tmp_path):
         }
     )
     job_id = analyzed["job_id"]
-    service.configure_nesting(
-        {
-            "job_id": job_id,
-            "width_mm": 3200,
-            "height_mm": 1600,
-            "thickness_mm": 20,
-            "process": "bridge",
-            "kerf_mm": 5,
-            "profile": "min_sheets",
-            "quick": True,
-        }
-    )
+    service.configure_nesting(_bridge_config(job_id))
     service.confirm_drawing({"job_id": job_id, "decision": "confirm"})
     service.confirm_nesting({"job_id": job_id, "decision": "confirm"})
     delivery_dir = tmp_path / "delivery-texture"
@@ -332,13 +388,7 @@ def test_plugin_service_rejects_bridge_without_kerf(tmp_path):
 
     try:
         service.configure_nesting(
-            {
-                "job_id": analyzed["job_id"],
-                "width_mm": 3200,
-                "height_mm": 1600,
-                "process": "bridge",
-                "kerf_mm": 0,
-            }
+            _bridge_config(analyzed["job_id"], kerf_mm=0)
         )
     except StonebotProtocolError as exc:
         assert exc.code == "BRIDGE_KERF_REQUIRED"
@@ -398,18 +448,7 @@ def test_plugin_resumes_all_gates_after_process_restart(tmp_path):
         }
     )
     job_id = analyzed["job_id"]
-    first.configure_nesting(
-        {
-            "job_id": job_id,
-            "width_mm": 3200,
-            "height_mm": 1600,
-            "thickness_mm": 20,
-            "process": "bridge",
-            "kerf_mm": 5,
-            "profile": "min_sheets",
-            "quick": True,
-        }
-    )
+    first.configure_nesting(_bridge_config(job_id))
 
     second = PluginJobService(tmp_path)
     nested = second.confirm_drawing(
@@ -566,18 +605,7 @@ def _drive_to_postprocess_confirmed(service: PluginJobService) -> str:
         }
     )
     job_id = analyzed["job_id"]
-    service.configure_nesting(
-        {
-            "job_id": job_id,
-            "width_mm": 3200,
-            "height_mm": 1600,
-            "thickness_mm": 20,
-            "process": "bridge",
-            "kerf_mm": 5,
-            "profile": "min_sheets",
-            "quick": True,
-        }
-    )
+    service.configure_nesting(_bridge_config(job_id))
     nested = service.advance_until_gate(
         {
             "job_id": job_id,
@@ -676,18 +704,7 @@ def test_plugin_service_rollback_nesting_rejects_wrong_stage(tmp_path):
 
 def _flat_sheet_config(job_id: str, **overrides) -> dict:
     """3200x1600 桥切基准配置，可按需覆盖任意参数。"""
-    config = {
-        "job_id": job_id,
-        "width_mm": 3200,
-        "height_mm": 1600,
-        "thickness_mm": 20,
-        "process": "bridge",
-        "kerf_mm": 5,
-        "profile": "min_sheets",
-        "quick": True,
-    }
-    config.update(overrides)
-    return config
+    return _bridge_config(job_id, **overrides)
 
 
 def _drive_to_nested_reported(service: PluginJobService) -> tuple[str, dict]:
@@ -801,13 +818,17 @@ def test_renest_can_count_oversize_as_usable_area(tmp_path):
             job_id,
             width_mm=790,
             height_mm=600,
-            usable_width_mm=810,
+            oversize_width_mm=20,
+            usable_includes_oversize=True,
             rotation_degrees=[0],
         )
     )
     sheet = with_oversize["summary"]["sheet"]
     assert sheet["nominal_width_mm"] == 790
     assert sheet["usable_width_mm"] == 810
+    assert sheet["effective_width_mm"] == 810
+    assert sheet["usable_includes_oversize"] is True
+    assert sheet["declared_oversize_added_width_mm"] == 20
     assert with_oversize["renested"] is True
     assert with_oversize["summary"]["nesting"]["total_parts"] == 6
 

@@ -61,6 +61,8 @@ stonebot_artificial_layout/
     contracts.py        # 读图数据契约（Pydantic，审图/复检状态），SCHEMA_VERSION
     correction_contracts.py / recognized_contract.py / recognition_contracts.py
     project_config.py   # ProjectConfig（sheet/profile/optimizer/reader）
+    rule_contracts.py   # RuleVersion / RuleBinding 与版本化业务规则契约
+    rule_registry.py    # 规则目录加载、活动版本、摘要绑定与任务快照校验
     drawing_profile.py  # 图纸画像匹配、结构化读图、编号归属、审图
     profile_proposal.py # 画像提议/登记：候选画像自动产出、expected_counts 复算、入库
     case_backfill.py    # 历史回填：按 sha256 配对源图，补案例/指纹/expected_counts
@@ -103,6 +105,7 @@ stonebot_artificial_layout/
     cli_paths.py        # 输出目录约定（时间戳_文件名）
     numbering.py / units.py / input_guard.py / active_learning.py
   drawing_profiles/     # 项目级图纸画像 JSON（validated_cases/、validated_templates/）
+  rules/                # 版本化机器可读业务规则（当前基线 rules/r1.json）
   output/               # 运行产物（时间戳目录 + api_jobs；.gitignore 只保留三类文件）
   tests/                # 测试（pytest，CI 排除 slow 标记）
   docs/                 # 设计与改进计划文档，见下表
@@ -346,6 +349,17 @@ DXF 交付。
 
 后处理由独立的 PostProcessor 在校验前执行（可选），与排板算法解耦。
 
+普通排板的新任务入口必须先通过 R1 显式参数门（`src/rule_gates.py`）：
+大板标称长宽、厚度、加工方式、刀缝、`rotation_degrees`、`free_rotation`、
+让尺长宽和 `usable_includes_oversize` 全部显式提供；桥切还必须显式给出
+`circular_saw_enabled`，启用时三个锯片参数全部必填。缺少字段不得补默认值。
+纯审图/纯原位编号流程不受排板参数门约束。
+
+排板 DXF 交付必须写入独立 `NOTES` 图层，内容取自 active
+`NestingRevision.request`（板数、件数、规则绑定/摘要、加工与让尺口径等），
+使用独立中文 TrueType 样式，不得进入任何零件 GROUP，也不得与任何图元重叠。
+写出和回读都执行 NOTES 内容与碰撞门禁。
+
 布局来源必须是显式的（2026-09-23 起）：
 
 - 模板布局复用（`--use-template`）默认**关闭**，默认只用算法排板；
@@ -365,16 +379,19 @@ DXF 交付。
 加工方式由 `--process` 或 `NestingProfile.processing_class` 决定：
 
 - `bridge`：走 `src/nesting.py`，多轮贪心 BFD + 大邻域搜索（LNS）
-- 桥切目标以**省料优先**：件数完整、边界/重叠/刀缝等硬约束通过后，先比较
-  板数和出材率；guillotine 可切序不能否决更省料的大板数方案，但在**相同
-  板数**下必须显式参与择优。
+- 桥切目标按任务固定的 `RuleVersion` / R1 **V1**：件数完整、边界/重叠/刀缝等
+  硬约束通过后，依次比较 `大板数最少` → `出材率最高` → `非通刀板最少` →
+  `推边+通切共线最长` → `圆盘锯让刀更优` → `最弱板更易合并` → `更紧凑`；
+  guillotine 可切序不能否决更省料的大板数方案。
   禁止旋转的纯矩形订单先走固定朝向 MaxRects 多策略候选（`rect_fast_layout`）；
   默认还会让逐板束搜索生成独立候选，两者按统一布局键竞争，快通道不再提前截断
   质量更优的束搜索方案。
-- **同板数桥切便利优先**（2026-11-26 起）：硬约束和总板数确定后，依次比较
-  `非通刀板数量`（越少越好）→ `推边长度 + 通切共线长度`（越大越好）→
-  最弱板可并性 → 紧凑度。该规则对全部大板生效，不对某一板号做项目特判；
-  不得为了减少非通刀板静默增加大板数。
+- 统一候选评分由 `src/nesting_policy.py` 消费 `RuleVersion.strategy_policy_for()`；
+  桥切 V1、水刀/激光 W1、多尺寸清单 L2 的排序均不写死在引擎内。
+- 水刀/激光 **W1**：硬约束 → 大板数最少 → 出材率最高 → 共边配对收益更大 →
+  最弱板更易合并 → 更紧凑。
+- 多尺寸清单 **L2**：硬约束 → 板数最少 → 总板面积最小/出材率最高 →
+  同面积优先多用小尺寸板。
 - 报告必须同时列出每张板的 guillotine 状态、`edge_contact_mm` 和
   `through_cut_mm`；非通刀板必须说明是局部通切整理后仍受哪些几何约束。
 - `waterjet` / `laser`：走 `src/deepnest_engine.py`，Bottom-Left Fill + 滑动压实
@@ -395,10 +412,9 @@ DXF 交付。
   诊断检查外轮廓凹顶点到同件非相邻边、同板其他零件的局部通道，矩形件不产生
   虚假内部切点；默认只认转角 ≥60° 的明显凹角，过滤圆弧展平产生的微小折角。
   当前只是保守的局部可达性诊断，不模拟完整刀路和夹具。
-- **圆盘锯让刀优先级**：零件完整、边界、重叠、刀缝材料等硬约束通过后，先以
-  最少用板数为最高目标；只有板数相同时，才优先选择让刀点更少不足、让刀通道
-  更大的布局。让刀不足不得静默通过，但不得自动增加大板数；用户可另行要求比较
-  N+1 张方案。刀缝、让尺和让刀空间是三个独立概念。
+- **圆盘锯让刀优先级**：在 R1 V1 中位于板数、出材率、非通刀板与推边/通切之后，
+  最弱板可并性和紧凑度之前。让刀不足不得静默通过，但不得自动增加大板数；
+  用户可另行要求比较 N+1 张方案。刀缝、让尺和让刀空间是三个独立概念。
 - **固定板数自动修复**：指定圆盘锯参数时，后处理和减板完成后执行局部平移修复。
   只移动整件规格板，保持形状、编号、孔洞和旋转；每个候选先校验边界、重叠和
   最小间距。无法改善的大板保持原样并列入 `unresolved_sheets`，总板数不增加。

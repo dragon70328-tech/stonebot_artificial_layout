@@ -94,6 +94,12 @@ def test_capsule_round_trip_preserves_nested_lineage_in_new_installation(
             "thickness_mm": 20,
             "process": "bridge",
             "kerf_mm": 3,
+            "rotation_degrees": [0, 90, 180, 270],
+            "free_rotation": False,
+            "oversize_width_mm": 0,
+            "oversize_height_mm": 0,
+            "usable_includes_oversize": False,
+            "circular_saw_enabled": False,
             "profile": "min_sheets",
             "quick": True,
         }

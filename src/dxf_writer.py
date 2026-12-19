@@ -3,6 +3,7 @@
 import math
 import sys
 from pathlib import Path
+from typing import Iterable
 
 import ezdxf
 from ezdxf import bbox, units
@@ -11,6 +12,7 @@ from shapely.geometry import Polygon
 from shapely.ops import polylabel
 from src.models import Sheet, NestingResult, Part
 from src.dxf_reader import SOURCE_CURVE_TOL_MM
+from src.dxf_notes import write_notes_block
 from src.source_curves import placed_specs
 
 # ACI 颜色
@@ -123,7 +125,8 @@ def _configure_nested_dxf_presentation(doc) -> tuple[float, float, float, float]
 def write_nested_dxf(result: NestingResult,
                      output_path: str,
                      unit_system: str = "metric",
-                     board_size: tuple[float, float] | None = None) -> None:
+                     board_size: tuple[float, float] | None = None,
+                     notes_lines: Iterable[str] | None = None) -> None:
     """可复现输出包装：固定 ezdxf 文档身份元数据（GUID/创建与保存时间戳）。
 
     同一布局重复写出的排板 DXF 逐字节一致——内容寻址、回滚验收和 diff
@@ -133,7 +136,13 @@ def write_nested_dxf(result: NestingResult,
     previous_fixed_meta = ezdxf.options.write_fixed_meta_data_for_testing
     ezdxf.options.write_fixed_meta_data_for_testing = True
     try:
-        _write_nested_dxf_impl(result, output_path, unit_system, board_size)
+        _write_nested_dxf_impl(
+            result,
+            output_path,
+            unit_system,
+            board_size,
+            notes_lines=notes_lines,
+        )
     finally:
         ezdxf.options.write_fixed_meta_data_for_testing = previous_fixed_meta
 
@@ -141,7 +150,9 @@ def write_nested_dxf(result: NestingResult,
 def _write_nested_dxf_impl(result: NestingResult,
                            output_path: str,
                            unit_system: str = "metric",
-                           board_size: tuple[float, float] | None = None) -> None:
+                           board_size: tuple[float, float] | None = None,
+                           *,
+                           notes_lines: Iterable[str] | None = None) -> None:
     """将排板结果写入新的 DXF 文件。
 
     图层：
@@ -183,6 +194,9 @@ def _write_nested_dxf_impl(result: NestingResult,
                            layer_border, layer_outer,
                            layer_holes, layer_numbers,
                            board_size=(board_w, board_h))
+
+    if notes_lines:
+        write_notes_block(doc, notes_lines)
 
     xmin, ymin, xmax, ymax = _configure_nested_dxf_presentation(doc)
     doc.saveas(output_path)
@@ -275,6 +289,7 @@ def write_list_nesting_dxf(
     output_path: str,
     unit_system: str = "metric",
     block_gap: float = 300.0,
+    notes_lines: Iterable[str] | None = None,
 ) -> None:
     """将清单排板结果写为 DXF。
 
@@ -283,6 +298,8 @@ def write_list_nesting_dxf(
     [(material, group_items, NestingResult), ...]
     """
     doc = ezdxf.new()
+    doc.dxfversion = NESTED_DXF_VERSION
+    doc.header["$DWGCODEPAGE"] = NESTED_DXF_CODEPAGE
     doc.units = units.MM if unit_system != "imperial" else units.IN
     msp = doc.modelspace()
 
@@ -339,7 +356,20 @@ def write_list_nesting_dxf(
             )
             block_index += 1
 
+    if notes_lines:
+        write_notes_block(doc, notes_lines)
+
+    xmin, ymin, xmax, ymax = _configure_nested_dxf_presentation(doc)
     doc.saveas(output_path)
+    _patch_saved_dxf_header(
+        output_path,
+        {
+            "$EXTMIN": (("10", xmin), ("20", ymin), ("30", 0.0)),
+            "$EXTMAX": (("10", xmax), ("20", ymax), ("30", 0.0)),
+            "$LIMMIN": (("10", xmin), ("20", ymin)),
+            "$LIMMAX": (("10", xmax), ("20", ymax)),
+        },
+    )
 
 
 def _create_part_group(doc, part: Part, entities: list) -> str | None:
@@ -635,6 +665,22 @@ _NUMBERED_LAYERS: dict[str, int] = {
 # 不同材料用不同颜色（实线）：红/绿/蓝/品红/青/橙/黄/灰，循环使用。
 _MATERIAL_COLORS = [1, 3, 5, 6, 4, 30, 2, 8]
 
+# 原位编号 DXF 只保留几何、填充和 StoneBot 新写的标注；源图的旧编号、
+# 说明文字与尺寸标注统一移除，避免与 StoneBot 新编号重叠。
+_SOURCE_ANNOTATION_TYPES = frozenset(
+    {
+        "TEXT",
+        "MTEXT",
+        "DIMENSION",
+        "ARC_DIMENSION",
+        "LARGE_RADIAL_DIMENSION",
+        "LEADER",
+        "MLEADER",
+        "MULTILEADER",
+        "TOLERANCE",
+    }
+)
+
 
 def _ensure_numbered_layers(doc) -> None:
     for name, color in _NUMBERED_LAYERS.items():
@@ -658,11 +704,29 @@ def _material_color_map(parts: list) -> dict[str, int]:
     }
 
 
+def _strip_source_annotations(doc) -> int:
+    """移除源图模型空间、布局和块定义中的旧文字与尺寸标注。"""
+    removed = 0
+    for layout in doc.layouts:
+        for entity in list(layout):
+            if entity.dxftype() in _SOURCE_ANNOTATION_TYPES:
+                layout.delete_entity(entity)
+                removed += 1
+    for block in doc.blocks:
+        if block.is_any_layout:
+            continue
+        for entity in list(block):
+            if entity.dxftype() in _SOURCE_ANNOTATION_TYPES:
+                block.delete_entity(entity)
+                removed += 1
+    return removed
+
+
 def _relayer_source_entities(doc, parts: list) -> dict[int, dict[str, list]]:
     """把源图实体按语义重新归层，返回每个零件的实体清单。
 
-    几何一律不改动：尺寸标注、文字、填充、图块只是换到标准图层，
-    单位、精度、样式随文档原样保留。
+    几何一律不改动：填充、图块和其他剩余几何只是换到标准图层，
+    单位、精度、样式随文档原样保留。源图旧文字和尺寸已在此之前移除。
     """
     outer_owner: dict[str, tuple[int, str]] = {}
     hole_owner: dict[str, int] = {}
@@ -722,6 +786,7 @@ def _write_numbered_from_source(
     doc = ezdxf.readfile(source_path)
     msp = doc.modelspace()
     _ensure_numbered_layers(doc)
+    _strip_source_annotations(doc)
     by_part = _relayer_source_entities(doc, parts)
     colors = _material_color_map(parts)
 
@@ -1063,10 +1128,9 @@ def write_numbered_parts_dxf(parts: list, output_path: str,
     `drawing_profile.collect_column_materials()`：原图的「材料：ST-x」标签
     按原坐标、原字高写回独立图层，便于在 CAD 里开关对照。
 
-    ``source_path`` 给出时采用"源图副本 + 重分层 + 加编号"：原图的尺寸
-    标注、文字说明、填充、图块、单位与精度**全部原样保留**（不重画几何），
-    只按语义重新归层并叠加编号/材料/厚度注释。这样人工核对看到的就是
-    原图，不存在复写偏差。
+    ``source_path`` 给出时采用"源图副本 + 去旧标注 + 重分层 + 加编号"：
+    保留原图几何、填充、图块、单位与精度，删除源图的旧编号文字、说明文字
+    和尺寸标注，再按语义重新归层并叠加 StoneBot 编号/材料/厚度注释。
     """
     if source_path:
         _write_numbered_from_source(

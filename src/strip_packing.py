@@ -400,7 +400,7 @@ def pack_residual_strips(
                 assign_area = n_s * types[0][0] * types[0][1]
                 if len(types) > 1:
                     assign_area += n_l * types[1][0] * types[1][1]
-                assign_key = (assign_area, n_l + n_s, len(bins))
+                assign_key = (n_l + n_s, assign_area, len(bins))
                 if best_for_cap is None or assign_key < best_for_cap[0]:
                     best_for_cap = (assign_key, bins, assignment)
             if best_for_cap is None:
@@ -413,7 +413,7 @@ def pack_residual_strips(
             if shelf_size is not None:
                 area += shelf_size[0] * shelf_size[1]
             sheets_count = n_large + n_small + (1 if shelf_size is not None else 0)
-            key = (area, sheets_count, n_large)
+            key = (sheets_count, area, n_large)
             if best_solution is None or key < best_solution[0]:
                 best_solution = (
                     key,

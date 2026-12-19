@@ -119,6 +119,29 @@ def deliver_dxf_artifacts(
     }
 
 
+def deliver_numbered_dxf(
+    *,
+    numbered_source: str | Path,
+    output_directory: str | Path,
+    overwrite: bool = False,
+) -> dict[str, Any]:
+    """Copy only the audited original-position numbered DXF to a chosen folder."""
+    target_dir = resolve_output_directory(output_directory)
+    source = Path(numbered_source).resolve()
+    if not source.is_file():
+        raise FileNotFoundError(f"原位编号 DXF 尚未生成: {source}")
+    target = target_dir / source.name
+    if target.exists() and not overwrite:
+        raise FileExistsError(f"目标文件已存在: {target}")
+    _atomic_copy(source, target, overwrite=overwrite)
+    return {
+        "output_directory": str(target_dir),
+        "artifact": str(target),
+        "artifacts": {"numbered_dxf": str(target)},
+        "file_names": [target.name],
+    }
+
+
 def _xml_text(value: Any) -> str:
     return html.escape(str(value), quote=False)
 
