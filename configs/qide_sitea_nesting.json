@@ -1,0 +1,82 @@
+{
+  "schema_version": "0.1.0",
+  "project_id": "qide_hospital_sitea",
+  "project_name": "启德医院SiteA / 香港启德仁霸排板采用的数据",
+  "input": {
+    "sheet_index": 0,
+    "header_rows": 2,
+    "blocks": [
+      {"material": "ST101", "kind": "regular", "start_column": 1},
+      {"material": "ST101", "kind": "irregular", "start_column": 6},
+      {"material": "ST102", "kind": "regular", "start_column": 11},
+      {"material": "ST102", "kind": "irregular", "start_column": 16},
+      {"material": "ST103", "kind": "regular", "start_column": 21},
+      {"material": "ST103", "kind": "irregular", "start_column": 26},
+      {"material": "ST104", "kind": "regular", "start_column": 31},
+      {"material": "ST104", "kind": "irregular", "start_column": 36}
+    ],
+    "separator_labels": ["8月图纸"]
+  },
+  "materials": ["ST101", "ST102", "ST103", "ST104"],
+  "slabs_mm": [
+    {"width_mm": 2400.0, "height_mm": 1200.0},
+    {"width_mm": 3600.0, "height_mm": 1600.0}
+  ],
+  "process": "bridge",
+  "kerf_mm": 5.0,
+  "placement_gap_mm": 0.0,
+  "oversize": {
+    "mode": "total_per_dimension",
+    "width_mm": 30.0,
+    "height_mm": 30.0,
+    "usable_includes_oversize": false
+  },
+  "rotations_degrees": [0.0, 90.0, 180.0, 270.0],
+  "circular_saw_enabled": false,
+  "thickness_mm": null,
+  "irregular": {
+    "mode": "colored_rectangle_placeholder",
+    "regular_color": 7,
+    "colors": {
+      "ST101": 4,
+      "ST102": 6,
+      "ST103": 3,
+      "ST104": 30
+    },
+    "color_names": {
+      "ST101": "青",
+      "ST102": "品红",
+      "ST103": "绿",
+      "ST104": "橙"
+    }
+  },
+  "label": {
+    "template": "{material}-{long}x{short}"
+  },
+  "strategy": {
+    "policy_id": "L2-YIELD",
+    "note": "最高出材率方案：候选板型整数规划（总面积最小优先），利用 2400x1200 与 3600x1600 混合选板"
+  },
+  "optimizer": {
+    "engine": "highs_candidate_pattern_ilp",
+    "trials": 400,
+    "beam_width": 40,
+    "max_depth": 9,
+    "max_per_type_per_pattern": 12,
+    "seed": 20261219,
+    "mip_rel_gap": 0.0,
+    "mip_max_nodes": 100000,
+    "threads": 1
+  },
+  "output": {
+    "profile_id": "autocad2023_chinese",
+    "dxf_version": "AC1032",
+    "codepage": "ANSI_1252",
+    "text_encoding": "utf-8",
+    "label_font": "arial.ttf",
+    "notes_font": "simhei.ttf",
+    "notes_language": "zh-CN",
+    "grid_columns": 24,
+    "block_gap_mm": 300.0
+  }
+}

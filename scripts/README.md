@@ -35,6 +35,7 @@
 | 业务工具 | `generate_slab_texture.py` | 为排板生成人造石纹理包 |
 | 业务工具 | `relocate_texture_dxf.py` | 纹理包移动后重定位 DXF 图片引用 |
 | 业务工具 | `review_nesting.py` | 回看已有排板 DXF 并尝试局部减板 |
+| 业务工具 | `nest_list_workbook.py` | 按配置优化工作簿清单多尺寸矩形排板，或回放固化板型方案 |
 | 业务工具 | `slab_pattern_library.py` | 管理项目级人造石图案库 |
 | 业务工具 | `split_numbered_dxf_by_material.py` | 按材料拆分原位编号 DXF |
 | 验证与基准 | `benchmark.py` | 运行读图/排板金标准 benchmark |
@@ -44,6 +45,7 @@
 | 验证与基准 | `check_llm.py` | 检查 LLM 环境配置是否可用 |
 | 验证与基准 | `profile_nesting_hotspots.py` | 合成数据诊断排板与后处理热点 |
 | 验证与基准 | `clean_output_artifacts.py` | 清理 `output/` 历史过程产物，保留各项目最新交付 |
+| 验证与基准 | `reproduce_qide_sitea_nesting.py` | 按固化板型方案复现启德医院SiteA排板DXF并校验哈希 |
 | 画像与识别学习 | `activate_recognition_model.py` | 激活或回滚识别模型版本 |
 | 画像与识别学习 | `backfill_validated_cases.py` | 回填历史已确认案例和哈希元数据 |
 | 画像与识别学习 | `monitor_recognition_model.py` | 评估当前识别模型并报告漂移 |
