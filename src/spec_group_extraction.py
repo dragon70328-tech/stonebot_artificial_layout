@@ -55,14 +55,6 @@ class _PolyEntry:
     bounds: tuple[float, float, float, float]
 
 
-@dataclass
-class _LabelEntry:
-    entity: Any
-    handle: str
-    text: str
-    point: Point
-
-
 def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 

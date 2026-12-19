@@ -2103,29 +2103,6 @@ def _result_uses_all_sizes(result: NestingResult, sizes: list[tuple[float, float
     return True
 
 
-def _large_sheet_counts_asc(
-    result: NestingResult,
-    sizes: list[tuple[float, float]],
-) -> tuple[int, ...]:
-    """从最大板到最小板统计用板数，作为“小尺寸板优先”的 tie-break。"""
-    size_order = sorted(
-        sizes,
-        key=lambda size: size[0] * size[1],
-        reverse=True,
-    )
-    counts: list[int] = []
-    for width, height in size_order:
-        counts.append(
-            sum(
-                1
-                for sheet in result.sheets
-                if abs(sheet.width - width) < 1e-6
-                and abs(sheet.height - height) < 1e-6
-            )
-        )
-    return tuple(counts)
-
-
 def _nest_group_rect_multi(
     items: list[ListItem],
     start_id: int,

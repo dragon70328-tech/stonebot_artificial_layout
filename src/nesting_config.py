@@ -8,12 +8,10 @@ dimensions and normalizes optional optimizer controls before a request reaches
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 from typing import Any, Mapping
 
 from src.cad_output import resolve_cad_output_profile
-from src.constraints import PROFILES
-from src.nesting_contracts import CircularSawPolicy, ProcessPolicy, SheetSpec
+from src.nesting_contracts import CircularSawPolicy
 from src.rule_contracts import RuleVersion
 from src.rule_gates import validate_nesting_parameters
 
@@ -31,17 +29,6 @@ class NestingConfigurationError(ValueError):
         self.code = code
         self.message = message
         self.details = dict(details or {})
-
-
-@dataclass(frozen=True)
-class NormalizedNestingConfig:
-    """Validated configuration plus its derived contract objects."""
-
-    raw: dict[str, Any]
-    profile: Any
-    sheet: SheetSpec
-    process_policy: ProcessPolicy
-    warnings: tuple[str, ...] = field(default_factory=tuple)
 
 
 def normalize_nesting_config(
@@ -312,101 +299,3 @@ def _normalize_uniform_mode(
         )
     config["uniform_sheet_mode"] = allowed_mode
     config["target_sheet_count"] = count
-
-
-def build_nesting_contracts(
-    config: Mapping[str, Any],
-) -> NormalizedNestingConfig:
-    """Build profile/sheet/process contracts from an already normalized map."""
-    profile_name = str(config.get("profile") or "min_sheets")
-    if profile_name not in PROFILES:
-        raise NestingConfigurationError(
-            "UNKNOWN_PROFILE", f"未知排板模板: {profile_name}"
-        )
-    profile = PROFILES[profile_name]
-    process = str(config.get("process") or "bridge")
-    overrides: dict[str, Any] = {
-        "processing_class": (
-            "waterjet_laser" if process in {"waterjet", "laser"} else "bridge"
-        ),
-        "sheet_thickness": float(config.get("thickness_mm", 20)),
-    }
-    if "min_gap" in config:
-        overrides["min_gap"] = float(config["min_gap"])
-    if "rotation_degrees" in config:
-        overrides["rotation"] = [
-            float(value) for value in config["rotation_degrees"]
-        ]
-        overrides["arbitrary_rotation"] = bool(config.get("free_rotation", False))
-    elif config.get("free_rotation"):
-        overrides["arbitrary_rotation"] = True
-    for key in (
-        "group_mode",
-        "slide_to_edge",
-        "align_edges",
-        "first_part_left_edge",
-    ):
-        if key in config and config[key] is not None:
-            overrides[key] = (
-                config[key]
-                if key == "group_mode"
-                else bool(config[key])
-            )
-    profile = profile.with_overrides(**overrides)
-
-    width = float(config["width_mm"])
-    height = float(config["height_mm"])
-    sheet = SheetSpec(
-        nominal_width_mm=width,
-        nominal_height_mm=height,
-        usable_width_mm=float(config.get("usable_width_mm") or width),
-        usable_height_mm=float(config.get("usable_height_mm") or height),
-        thickness_mm=float(config.get("thickness_mm", 20)),
-        oversize_enabled=bool(config.get("oversize_enabled", False)),
-        oversize_mode=config.get("oversize_mode", "total"),
-        oversize_width_mm=float(config.get("oversize_width_mm", 0)),
-        oversize_height_mm=float(config.get("oversize_height_mm", 0)),
-        usable_includes_oversize=bool(
-            config.get("usable_includes_oversize", False)
-        ),
-    )
-
-    kerf = float(config.get("kerf_mm", 0))
-    allow_shared_edge = bool(config.get("allow_shared_edge", True))
-    if process == "bridge":
-        saw_diameter = config.get("circular_saw_diameter_mm")
-        process_policy = ProcessPolicy.bridge(
-            kerf_mm=kerf,
-            min_gap_mm=float(profile.min_gap),
-            rotation_degrees=config.get("rotation_degrees"),
-            allow_shared_edge=allow_shared_edge,
-            circular_saw=(
-                CircularSawPolicy(
-                    diameter_mm=float(saw_diameter),
-                    plunge_extra_mm=float(config.get("saw_plunge_extra_mm", 2)),
-                    safety_margin_mm=float(
-                        config.get("saw_safety_margin_mm", 0)
-                    ),
-                )
-                if saw_diameter is not None
-                else None
-            ),
-        )
-    elif process == "waterjet":
-        process_policy = ProcessPolicy.waterjet(
-            min_gap_mm=float(profile.min_gap),
-            kerf_mm=kerf,
-            allow_shared_edge=allow_shared_edge,
-        )
-    else:
-        process_policy = ProcessPolicy.laser(
-            min_gap_mm=float(profile.min_gap),
-            kerf_mm=kerf,
-            allow_shared_edge=allow_shared_edge,
-        )
-    return NormalizedNestingConfig(
-        raw=dict(config),
-        profile=profile,
-        sheet=sheet,
-        process_policy=process_policy,
-    )

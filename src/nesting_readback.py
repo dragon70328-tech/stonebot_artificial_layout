@@ -24,7 +24,6 @@ from src.dxf_notes import (
 )
 from src.dxf_reader import _bulge_arc_points, _sample_arc
 
-_PRECISION = 4  # 坐标比对精度 0.1mm 级（round 到 4 位小数）
 # 圆弧实体与展平多边形之间的几何容差：读图端采样误差在 1.5mm 内
 # （SOURCE_CURVE_TOL_MM），回读用同量级容差比对轮廓。
 _GEOMETRY_TOL_MM = 2.0
@@ -52,28 +51,6 @@ def sheets_payload_from_result(result) -> list[dict[str, Any]]:
             }
         )
     return sheets
-
-
-def _canonical_ring(points, precision: int = _PRECISION) -> tuple:
-    """规范化坐标环：闭合重复点去除 + 旋转到字典序最小点。"""
-    pts = [
-        (round(float(x), precision), round(float(y), precision))
-        for x, y in points
-    ]
-    if len(pts) > 1 and pts[0] == pts[-1]:
-        pts = pts[:-1]
-    if not pts:
-        return ()
-    start = min(range(len(pts)), key=lambda i: pts[i])
-    return tuple(pts[start:] + pts[:start])
-
-
-def _ring_from_wkt(wkt_text: str) -> tuple:
-    """从 WKT 提取外环（MultiPolygon 取最大瓣，与写出端口径一致）。"""
-    geom = shapely_wkt.loads(wkt_text)
-    if geom.geom_type == "MultiPolygon":
-        geom = max(geom.geoms, key=lambda g: g.area)
-    return _canonical_ring(geom.exterior.coords)
 
 
 def _ring_polygon(wkt_text: str) -> Polygon:
@@ -256,28 +233,6 @@ def _match_boundaries(
     return missing, extra
 
 
-def _match_polygons(
-    expected: list[Polygon],
-    actual: list[Polygon],
-    tol: float = _GEOMETRY_TOL_MM,
-) -> tuple[int, int]:
-    """按几何容差做多重集匹配，返回 (缺件数, 多出数)。"""
-    used = [False] * len(actual)
-    missing = 0
-    for want in expected:
-        matched = None
-        for index, got in enumerate(actual):
-            if used[index]:
-                continue
-            if want.hausdorff_distance(got) <= tol:
-                matched = index
-                break
-        if matched is None:
-            missing += 1
-        else:
-            used[matched] = True
-    extra = sum(1 for flag in used if not flag)
-    return missing, extra
 
 
 def verify_nested_dxf(
