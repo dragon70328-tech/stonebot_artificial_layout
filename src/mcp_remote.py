@@ -12,9 +12,13 @@ from src.plugin_service import PluginJobService, StonebotProtocolError
 _INPUT_PATH_KEYS = {
     "adjusted_dxf_path",
     "capsule_path",
+    "config_path",
     "dxf_path",
     "nested_dxf_path",
+    "license_path",
     "pattern_manifest_path",
+    "replay_plan",
+    "workbook_path",
 }
 _OUTPUT_DIRECTORY_KEYS = {"output_directory"}
 _OUTPUT_FILE_KEYS = {"destination", "output_path", "report_path"}
@@ -26,6 +30,7 @@ _TENANT_SCOPED_METHODS = {
     "list_profile_overrides",
     "list_profile_patches",
     "list_jobs",
+    "nest_workbook",
     "review_profile_patch",
     "reject_profile_patch",
     "rollback_profile_override",
@@ -67,6 +72,11 @@ class TenantBoundPluginService:
             return self._call(name, target, args or {})
 
         return call
+
+    def authorize_tool(self, tool_name: str) -> None:
+        authorizer = getattr(self.service, "authorize_tool", None)
+        if callable(authorizer):
+            authorizer(tool_name)
 
     def _call(
         self,

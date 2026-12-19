@@ -142,7 +142,7 @@ def test_dsh_plugin_exposes_localized_product_name():
         (plugin_root / "package.json").read_text(encoding="utf-8")
     )
 
-    assert manifest["version"] == "0.4.0"
+    assert manifest["version"] == "0.5.0"
     assert manifest["icon"] == "assets/stonebot_icon.png"
     assert manifest["exports"]["./client"] == "./client/client.js"
     assert manifest["exports"]["./preset"] == "./lib/preset.js"
@@ -221,7 +221,7 @@ def test_dsh_local_plugin_keeps_prompt_and_isolated_launcher(tmp_path):
     manifest = json.loads(
         (output / "package.json").read_text(encoding="utf-8")
     )
-    assert manifest["version"] == "0.4.0"
+    assert manifest["version"] == "0.5.0"
     assert (output / "prompts" / "stonebot.md").is_file()
 
 
@@ -661,7 +661,11 @@ def test_codex_plugin_manifest_points_to_mcp_and_skill():
     assert manifest["name"] == "stonebot-artificial-stone-layout"
     assert manifest["mcpServers"] == "./.mcp.json"
     assert manifest["skills"] == "./skills/"
-    assert mcp_config["mcpServers"]["stonebot"]["command"] == "python"
+    assert mcp_config["mcpServers"]["stonebot"]["command"] == "powershell.exe"
+    assert any(
+        "launch_mcp.ps1" in arg
+        for arg in mcp_config["mcpServers"]["stonebot"]["args"]
+    )
     assert (
         plugin_root
         / "skills"

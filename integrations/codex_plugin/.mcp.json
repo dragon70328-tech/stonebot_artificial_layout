@@ -1,11 +1,13 @@
 {
   "mcpServers": {
     "stonebot": {
-      "command": "python",
+      "command": "powershell.exe",
       "args": [
-        "-X",
-        "utf8",
-        ".\\scripts\\launch_mcp.py"
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        ".\\scripts\\launch_mcp.ps1"
       ],
       "cwd": ".",
       "env_vars": [

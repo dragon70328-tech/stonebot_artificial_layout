@@ -11,6 +11,7 @@ from ezdxf.enums import TextEntityAlignment
 from shapely.geometry import Polygon
 from shapely.ops import polylabel
 from src.models import Sheet, NestingResult, Part
+from src.cad_output import resolve_cad_output_profile
 from src.dxf_reader import SOURCE_CURVE_TOL_MM
 from src.dxf_notes import write_notes_block
 from src.source_curves import placed_specs
@@ -126,7 +127,8 @@ def write_nested_dxf(result: NestingResult,
                      output_path: str,
                      unit_system: str = "metric",
                      board_size: tuple[float, float] | None = None,
-                     notes_lines: Iterable[str] | None = None) -> None:
+                     notes_lines: Iterable[str] | None = None,
+                     cad_output_profile: str | None = None) -> None:
     """可复现输出包装：固定 ezdxf 文档身份元数据（GUID/创建与保存时间戳）。
 
     同一布局重复写出的排板 DXF 逐字节一致——内容寻址、回滚验收和 diff
@@ -142,6 +144,7 @@ def write_nested_dxf(result: NestingResult,
             unit_system,
             board_size,
             notes_lines=notes_lines,
+            cad_output_profile=cad_output_profile,
         )
     finally:
         ezdxf.options.write_fixed_meta_data_for_testing = previous_fixed_meta
@@ -152,7 +155,8 @@ def _write_nested_dxf_impl(result: NestingResult,
                            unit_system: str = "metric",
                            board_size: tuple[float, float] | None = None,
                            *,
-                           notes_lines: Iterable[str] | None = None) -> None:
+                           notes_lines: Iterable[str] | None = None,
+                           cad_output_profile: str | None = None) -> None:
     """将排板结果写入新的 DXF 文件。
 
     图层：
@@ -167,9 +171,9 @@ def _write_nested_dxf_impl(result: NestingResult,
     内部可用区，零件仍写在其实际坐标，而外框按本体尺寸绘制；为 None 时用
     ``sheet.width`` / ``sheet.height``。
     """
-    doc = ezdxf.new()
-    doc.dxfversion = NESTED_DXF_VERSION
-    doc.header["$DWGCODEPAGE"] = NESTED_DXF_CODEPAGE
+    output_profile = resolve_cad_output_profile(cad_output_profile)
+    doc = ezdxf.new(output_profile.dxf_version, setup=True)
+    doc.header["$DWGCODEPAGE"] = output_profile.codepage
     doc.units = units.MM if unit_system != "imperial" else units.IN
 
     msp = doc.modelspace()
@@ -196,7 +200,7 @@ def _write_nested_dxf_impl(result: NestingResult,
                            board_size=(board_w, board_h))
 
     if notes_lines:
-        write_notes_block(doc, notes_lines)
+        write_notes_block(doc, notes_lines, font=output_profile.notes_font)
 
     xmin, ymin, xmax, ymax = _configure_nested_dxf_presentation(doc)
     doc.saveas(output_path)
@@ -1128,16 +1132,11 @@ def write_numbered_parts_dxf(parts: list, output_path: str,
     `drawing_profile.collect_column_materials()`：原图的「材料：ST-x」标签
     按原坐标、原字高写回独立图层，便于在 CAD 里开关对照。
 
-    ``source_path`` 给出时采用"源图副本 + 去旧标注 + 重分层 + 加编号"：
-    保留原图几何、填充、图块、单位与精度，删除源图的旧编号文字、说明文字
-    和尺寸标注，再按语义重新归层并叠加 StoneBot 编号/材料/厚度注释。
+    ``source_path`` 只用于读取源图的标注样式，不再复制源图几何。输出始终
+    是仅包含已识别规格件的干净重画图，并重新生成必要的长宽尺寸。
     """
-    if source_path:
-        _write_numbered_from_source(
-            parts, output_path, material_headers, str(source_path)
-        )
-        return
-    doc = ezdxf.new()
+    doc = ezdxf.new("AC1027", setup=True)
+    doc.header["$DWGCODEPAGE"] = NESTED_DXF_CODEPAGE
     doc.units = units.MM if unit_system != "imperial" else units.IN
     msp = doc.modelspace()
 
@@ -1145,8 +1144,15 @@ def write_numbered_parts_dxf(parts: list, output_path: str,
     layer_holes = "HOLES"
     layer_numbers = "NUMBERS"
     layer_check = "CHECK_CLOSURE"
-    for name in (layer_outer, layer_holes, layer_numbers, layer_check):
-        doc.layers.add(name)
+    layer_dimensions = "DIMENSIONS"
+    for name, color in (
+        (layer_outer, WHITE),
+        (layer_holes, BLUE),
+        (layer_numbers, WHITE),
+        (layer_check, ORANGE),
+        (layer_dimensions, 4),
+    ):
+        doc.layers.add(name, color=color)
 
     layer_materials = "MATERIALS"
     if any((getattr(part, "material_group", None) or "").strip() for part in parts):
@@ -1158,6 +1164,71 @@ def write_numbered_parts_dxf(parts: list, output_path: str,
     layer_material_header = "MATERIAL_HEADER"
     if headers:
         doc.layers.add(layer_material_header)
+    material_values = sorted(
+        {
+            str(getattr(part, "material_group", "") or "").strip()
+            for part in parts
+            if str(getattr(part, "material_group", "") or "").strip()
+        }
+    )
+    palette = [RED, GREEN, BLUE, 6, 4, ORANGE, 2, 8]
+    material_colors = {
+        material: palette[index % len(palette)]
+        for index, material in enumerate(material_values)
+    }
+
+    # R1: reuse the source drawing's dimension style without copying any
+    # source geometry.  If the source has no usable DIMSTYLE, Standard is the
+    # deterministic fallback.
+    dimension_style = "Standard"
+    if source_path:
+        try:
+            source_doc = ezdxf.readfile(str(source_path))
+            for header_name in (
+                "$DIMDEC",
+                "$DIMADEC",
+                "$DIMZIN",
+                "$DIMTXT",
+                "$DIMSCALE",
+                "$DIMASZ",
+            ):
+                if header_name in source_doc.header:
+                    doc.header[header_name] = source_doc.header[header_name]
+            for source_dimension in source_doc.modelspace().query("DIMENSION"):
+                style_name = str(
+                    source_dimension.dxf.get("dimstyle", "Standard")
+                )
+                source_style = source_doc.dimstyles.get(style_name)
+                target_style = doc.dimstyles.new("StoneBotSource")
+                # Copy formatting values only.  Text/arrow style handles and
+                # other block references are drawing-local and would dangle in
+                # a clean redraw.
+                for key in (
+                    "dimtxt",
+                    "dimasz",
+                    "dimdec",
+                    "dimadec",
+                    "dimexo",
+                    "dimexe",
+                    "dimgap",
+                    "dimtad",
+                    "dimtih",
+                    "dimtoh",
+                    "dimjust",
+                    "dimscale",
+                    "dimlfac",
+                    "dimzin",
+                    "dimazin",
+                ):
+                    if source_style.dxf.hasattr(key):
+                        target_style.dxf.set(
+                            key, source_style.dxf.get(key)
+                        )
+                target_style.dxf.dimtxsty = "Standard"
+                dimension_style = "StoneBotSource"
+                break
+        except Exception:
+            dimension_style = "Standard"
 
     for part in parts:
         group_entities = []
@@ -1165,9 +1236,16 @@ def write_numbered_parts_dxf(parts: list, output_path: str,
         outer = _largest_polygon(part.outer_polygon)
         ext = outer.exterior if outer is not None else None
         if ext is not None:
-            group_entities.extend(
-                _add_outline_entities(msp, part, ext, layer_outer)
+            outline_entities = _add_outline_entities(
+                msp, part, ext, layer_outer
             )
+            outer_color = material_colors.get(
+                str(getattr(part, "material_group", "") or "").strip(),
+                WHITE,
+            )
+            for outline_entity in outline_entities:
+                outline_entity.dxf.color = outer_color
+            group_entities.extend(outline_entities)
 
         hole_shapes = list(getattr(part, "hole_shapes", None) or [])
         for index, hole in enumerate(part.holes):
@@ -1244,8 +1322,14 @@ def write_numbered_parts_dxf(parts: list, output_path: str,
         material = (getattr(part, "material_group", None) or "").strip()
         if material and layer_materials is not None:
             material_height = max(20.0, min(height * 0.6, 60.0))
+            thickness = float(getattr(part, "thickness_mm", 0.0) or 0.0)
+            material_text = (
+                f"{material} {thickness:g}mm"
+                if thickness > 0
+                else material
+            )
             material_label = msp.add_text(
-                material,
+                material_text,
                 dxfattribs={
                     "layer": layer_materials,
                     "color": GREEN,
@@ -1257,6 +1341,31 @@ def write_numbered_parts_dxf(parts: list, output_path: str,
                 align=TextEntityAlignment.MIDDLE_CENTER,
             )
             group_entities.append(material_label)
+
+        # Recreate manufacturing-relevant dimensions only; source annotations
+        # and auxiliary geometry are intentionally never copied.
+        if bw > 1.0 and bh > 1.0:
+            offset = max(18.0, min(max(bw, bh) * 0.04, 45.0))
+            horizontal = msp.add_linear_dim(
+                base=(cx, b[1] - offset),
+                p1=(b[0], b[1]),
+                p2=(b[2], b[1]),
+                angle=0,
+                dimstyle=dimension_style,
+                dxfattribs={"layer": layer_dimensions},
+            )
+            horizontal.render()
+            group_entities.append(horizontal.dimension)
+            vertical = msp.add_linear_dim(
+                base=(b[2] + offset, cy),
+                p1=(b[2], b[1]),
+                p2=(b[2], b[3]),
+                angle=90,
+                dimstyle=dimension_style,
+                dxfattribs={"layer": layer_dimensions},
+            )
+            vertical.render()
+            group_entities.append(vertical.dimension)
 
         _create_part_group(doc, part, group_entities)
 
@@ -1281,4 +1390,5 @@ def write_numbered_parts_dxf(parts: list, output_path: str,
             align=TextEntityAlignment.MIDDLE_CENTER,
         )
 
+    _configure_nested_dxf_presentation(doc)
     doc.saveas(output_path)

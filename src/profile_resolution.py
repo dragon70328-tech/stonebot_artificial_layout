@@ -17,6 +17,7 @@ from src.drawing_profile import (
     load_profiles,
     rank_profiles,
 )
+from src.profile_paths import load_merged_cases, load_merged_profiles
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 MIN_PROFILE_SCORE = 30.0
@@ -31,11 +32,9 @@ def resolve_drawing_profile(
     """Resolve a drawing profile, raising on strong-fingerprint ambiguity."""
     try:
         fingerprint = analyze_drawing(dxf_path)
-        profiles = load_profiles(PROJECT_ROOT / "drawing_profiles")
+        profiles = load_merged_profiles()
         if use_case_library:
-            cases = load_cases(
-                PROJECT_ROOT / "drawing_profiles" / "validated_cases"
-            )
+            cases = load_merged_cases()
             case_match = match_case(
                 fingerprint,
                 cases,

@@ -617,6 +617,126 @@ def _layout_key(
     ).key
 
 
+def _balance_to_target_sheets(
+    sheets_pl: list,
+    target_sheet_count: int,
+    *,
+    sheet_width: float,
+    sheet_height: float,
+    rule: RuleVersion | None,
+) -> list:
+    """Split a legal layout into an exact, more uniform sheet count.
+
+    Splitting only selects subsets of placements already proven to fit on one
+    sheet and keeps their coordinates unchanged.  The operation therefore
+    cannot introduce overlaps or boundary violations.  Candidate splits are
+    ordered by the R1 uniform-mode objective: utilization spread, part-count
+    spread, then the active process policy key.
+    """
+    if target_sheet_count < 1:
+        raise ValueError("target_sheet_count must be positive")
+    groups = [list(sheet) for sheet in sheets_pl]
+    placed = sum(len(group) for group in groups)
+    if len(groups) > target_sheet_count:
+        raise RuntimeError(
+            "固定板数不可满足：最少需要 "
+            f"{len(groups)} 张，目标只有 {target_sheet_count} 张。"
+        )
+    if target_sheet_count > placed:
+        raise RuntimeError(
+            "固定板数不可满足：目标 "
+            f"{target_sheet_count} 张超过零件数 {placed}，会产生空板。"
+        )
+    sheet_area = float(sheet_width) * float(sheet_height)
+    if sheet_area <= 0:
+        raise ValueError("sheet area must be positive")
+
+    def objective(candidate: list[list]) -> tuple:
+        utilizations = [
+            sum(float(pl.poly.area) for pl in group) / sheet_area
+            if group
+            else 0.0
+            for group in candidate
+        ]
+        counts = [len(group) for group in candidate]
+        utilization_spread = (
+            max(utilizations) - min(utilizations) if utilizations else 0.0
+        )
+        count_spread = max(counts) - min(counts) if counts else 0
+        return (
+            round(utilization_spread, 12),
+            count_spread,
+            _layout_key(
+                candidate,
+                sheet_width=sheet_width,
+                sheet_height=sheet_height,
+                rule=rule,
+            ),
+        )
+
+    while len(groups) < target_sheet_count:
+        best_candidate: list[list] | None = None
+        best_key: tuple | None = None
+        for index, group in enumerate(groups):
+            if len(group) < 2:
+                continue
+            # Full bipartitions for normal sheets.  Large sheets use a
+            # deterministic single-item peel plus a balanced half split so the
+            # operation remains bounded on very large orders.
+            partitions: list[list] = []
+            if len(group) <= 12:
+                size = len(group)
+                for mask in range(1, (1 << size) - 1):
+                    left = [
+                        group[pos]
+                        for pos in range(size)
+                        if mask & (1 << pos)
+                    ]
+                    right = [
+                        group[pos]
+                        for pos in range(size)
+                        if not (mask & (1 << pos))
+                    ]
+                    # Avoid evaluating a split and its mirrored duplicate.
+                    if left[0] is not group[0]:
+                        partitions.append([left, right])
+            else:
+                ordered = sorted(
+                    group,
+                    key=lambda pl: (
+                        -float(pl.poly.area),
+                        str(getattr(pl.part, "number", "")),
+                    ),
+                )
+                partitions.append([[ordered[0]], ordered[1:]])
+                half = len(ordered) // 2
+                partitions.append([ordered[:half], ordered[half:]])
+            for split in partitions:
+                if not split[0] or not split[1]:
+                    continue
+                candidate = [
+                    *(
+                        list(existing)
+                        for existing in groups[:index]
+                    ),
+                    list(split[0]),
+                    list(split[1]),
+                    *(list(existing) for existing in groups[index + 1 :]),
+                ]
+                if len(candidate) != len(groups) + 1:
+                    continue
+                key = objective(candidate)
+                if best_key is None or key < best_key:
+                    best_key = key
+                    best_candidate = candidate
+        if best_candidate is None:
+            raise RuntimeError(
+                f"无法把排板结果均匀拆分为 {target_sheet_count} 张非空大板。"
+            )
+        groups = best_candidate
+    return groups
+
+
 # 大邻域搜索的确定性预算：迭代数与连续无改进轮数优先，墙钟预算退化为护栏。
 _LNS_DEFAULT_ITERATIONS = 40
 _LNS_DEFAULT_PATIENCE = 12
@@ -719,6 +839,12 @@ def _compress_sheets(sheets_pl: list, sheet_w: float, sheet_h: float,
             order = sorted(range(len(sheets_pl)),
                            key=lambda i: _sheet_outer_area(sheets_pl[i]))
             progressed = False
+            current_key = _layout_key(
+                sheets_pl,
+                sheet_width=sheet_w,
+                sheet_height=sheet_h,
+                rule=rule,
+            )
             for k in subset_sizes:
                 if k > len(sheets_pl):
                     continue
@@ -729,41 +855,84 @@ def _compress_sheets(sheets_pl: list, sheet_w: float, sheet_h: float,
                         continue
                     sub = [pl.part for i in sel for pl in sheets_pl[i]]
                     sel_set = set(sel)
+                    remaining = [
+                        pl
+                        for i, pl in enumerate(sheets_pl)
+                        if i not in sel_set
+                    ]
+                    best_candidate = None
+                    best_candidate_key = None
                     for sort_name, mode in _COMPRESS_SORT_MODES:
                         stats_state["attempts"] += 1
-                        res = _nest_single(sub, sheet_w, sheet_h,
-                                           _make_sort_key(sort_name, 0), mode,
-                                           cache, max_sheets=k - 1,
-                                           rotations=rotations, min_gap=min_gap)
+                        res = _nest_single(
+                            sub,
+                            sheet_w,
+                            sheet_h,
+                            _make_sort_key(sort_name, 0),
+                            mode,
+                            cache,
+                            max_sheets=k - 1,
+                            rotations=rotations,
+                            min_gap=min_gap,
+                        )
                         if res is None or sum(len(s) for s in res) != len(sub):
                             continue
-                        sheets_pl = [pl for i, pl in enumerate(sheets_pl)
-                                     if i not in sel_set] + res
-                        stats_state["accepted"] += 1
-                        progressed = True
-                        break
-                    if progressed:
-                        break
+                        candidate = remaining + res
+                        candidate_key = _layout_key(
+                            candidate,
+                            sheet_width=sheet_w,
+                            sheet_height=sheet_h,
+                            rule=rule,
+                        )
+                        if (
+                            best_candidate_key is None
+                            or candidate_key < best_candidate_key
+                        ):
+                            best_candidate_key = candidate_key
+                            best_candidate = candidate
                     # 束搜索兜底：贪心装不下不代表装不下
                     if len(sub) > beam_part_cap:
                         stats_state["beam_skipped_large"] += 1
-                        break
-                    stats_state["attempts"] += 1
-                    try:
-                        got = beam_layout(sub, sheet_w, sheet_h, cache,
-                                          beam_width=beam_width,
-                                          rotations=rotations, min_gap=min_gap,
-                                          candidate_key=lambda layout: _layout_key(
-                                              layout,
-                                              sheet_width=sheet_w,
-                                              sheet_height=sheet_h,
-                                              rule=rule,
-                                          ))
-                    except ValueError:
-                        got = None
-                    if got is not None and len(got) <= k - 1:
-                        sheets_pl = [pl for i, pl in enumerate(sheets_pl)
-                                     if i not in sel_set] + got
+                    else:
+                        stats_state["attempts"] += 1
+                        try:
+                            got = beam_layout(
+                                sub,
+                                sheet_w,
+                                sheet_h,
+                                cache,
+                                beam_width=beam_width,
+                                rotations=rotations,
+                                min_gap=min_gap,
+                                candidate_key=lambda layout: _layout_key(
+                                    layout,
+                                    sheet_width=sheet_w,
+                                    sheet_height=sheet_h,
+                                    rule=rule,
+                                ),
+                            )
+                        except ValueError:
+                            got = None
+                        if got is not None and len(got) <= k - 1:
+                            candidate = remaining + got
+                            candidate_key = _layout_key(
+                                candidate,
+                                sheet_width=sheet_w,
+                                sheet_height=sheet_h,
+                                rule=rule,
+                            )
+                            if (
+                                best_candidate_key is None
+                                or candidate_key < best_candidate_key
+                            ):
+                                best_candidate_key = candidate_key
+                                best_candidate = candidate
+                    if (
+                        best_candidate is not None
+                        and best_candidate_key is not None
+                        and best_candidate_key < current_key
+                    ):
+                        sheets_pl = best_candidate
                         stats_state["accepted"] += 1
                         progressed = True
                         break
@@ -1066,6 +1235,7 @@ def nest_parts(parts: list, sheet_width: float, sheet_height: float,
                first_part_left_edge: bool = False,
                min_gap: float = 0.0,
                min_sheets: int | None = None,
+               target_sheet_count: int | None = None,
                beam: bool = True,
                beam_width: int = 1000,
                progress=None,
@@ -1444,6 +1614,19 @@ def nest_parts(parts: list, sheet_width: float, sheet_height: float,
                 stats.setdefault("compress_sheets_before", before)
                 stats["compress_sheets_after"] = len(best_pl)
 
+        if target_sheet_count is not None:
+            best_pl = _balance_to_target_sheets(
+                best_pl,
+                int(target_sheet_count),
+                sheet_width=sheet_width,
+                sheet_height=sheet_height,
+                rule=active_rule,
+            )
+            if stats is not None:
+                stats["uniform_sheet_mode"] = active_rule.fixed_sheet_uniform.mode_id
+                stats["target_sheet_count"] = int(target_sheet_count)
+                stats["uniform_sheet_count"] = len(best_pl)
+
         placed_count = sum(len(sheet_pl) for sheet_pl in best_pl)
         if placed_count != len(parts):
             raise RuntimeError(
@@ -1456,7 +1639,16 @@ def nest_parts(parts: list, sheet_width: float, sheet_height: float,
             result, sheet_width, sheet_height, min_gap=min_gap
         )
         if errors:
-            raise RuntimeError("排板结果校验失败：" + "; ".join(errors))
+            # Hard constraints are filters, not a post-scoring assertion.  A
+            # rejected trial must never be allowed to win a layout comparison.
+            if stats is not None:
+                stats["hard_rejected_trials"] = (
+                    int(stats.get("hard_rejected_trials", 0)) + 1
+                )
+                stats.setdefault("hard_reject_examples", []).extend(
+                    errors[:3]
+                )
+            continue
 
         trial_key = _layout_key(
             best_pl,

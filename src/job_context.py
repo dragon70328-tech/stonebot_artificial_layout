@@ -97,7 +97,11 @@ class JobContext:
     low_fill_rework: bool = False
     low_fill_threshold: float = 0.6
     candidate_mode: str = "bbox"
-    skip_unnumbered: bool = True
+    skip_unnumbered: bool = False
+    uniform_sheet_mode: str | None = None
+    target_sheet_count: int | None = None
+    cad_output_profile: str = "r1_ac1027_utf8"
+    strict_numbering: bool = False
 
     output_dir: Path | None = None
     global_feedback_dir: Path | None = None
@@ -162,7 +166,11 @@ class JobContext:
                 "low_fill_rework": self.low_fill_rework,
                 "low_fill_threshold": self.low_fill_threshold,
                 "candidate_mode": self.candidate_mode,
+                "uniform_sheet_mode": self.uniform_sheet_mode,
+                "target_sheet_count": self.target_sheet_count,
             },
+            "cad_output_profile": self.cad_output_profile,
+            "strict_numbering": self.strict_numbering,
             "counts": {
                 "parts_data": (
                     len(self.parts_data) if self.parts_data is not None else 0

@@ -170,7 +170,7 @@ def test_mcp_schemas_require_the_same_explicit_r1_fields():
     start = tools["stonebot_start_job"]["inputSchema"]
     nesting_schema = start["properties"]["nesting"]
 
-    assert PLUGIN_VERSION == "0.4.0"
+    assert PLUGIN_VERSION == "0.5.0"
     assert configure["required"] == ["job_id", *required]
     assert nesting_schema["required"] == required
     for field in required:

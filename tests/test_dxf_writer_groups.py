@@ -86,7 +86,8 @@ def test_numbered_parts_dxf_groups_are_not_empty(tmp_path):
     write_numbered_parts_dxf(parts, str(output))
 
     groups = _group_sizes(ezdxf.readfile(output))
-    assert groups == {"PART_P-0001": 3, "PART_P-0002": 3}
+    # 轮廓 + 编号 + 水平尺寸 + 垂直尺寸（默认材料/厚度注释另行增加）。
+    assert groups == {"PART_P-0001": 5, "PART_P-0002": 5}
 
 
 def test_nested_dxf_border_defaults_to_sheet_size(tmp_path):

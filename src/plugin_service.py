@@ -44,6 +44,15 @@ from src.nesting_contracts import (
     ProcessPolicy,
     SheetSpec,
 )
+from src.nesting_config import (
+    NestingConfigurationError,
+    normalize_nesting_config,
+)
+from src.nesting_reproduction import (
+    ReproductionError,
+    run_workbook_nesting,
+)
+from src.offline_license import OfflineLicenseRequired
 from src.ontology_contracts import (
     CapabilityGap,
     EvidenceRecord,
@@ -61,6 +70,9 @@ from src.plugin_delivery import (
     export_word_report,
     resolve_output_directory,
 )
+from src.profile_paths import load_merged_profiles
+from src.profile_paths import user_profiles_dir
+from src.profile_proposal import propose_profile, register_profile
 from src.plugin_protocol import (
     MCP_CONTRACT_VERSION,
     PLUGIN_VERSION,
@@ -214,6 +226,84 @@ class PluginJobService:
     # Public tool methods
     # ------------------------------------------------------------------
 
+    def propose_profile(self, args: dict[str, Any]) -> dict[str, Any]:
+        dxf_path = Path(str(args.get("dxf_path") or "")).expanduser().resolve()
+        if not dxf_path.is_file() or dxf_path.suffix.lower() != ".dxf":
+            raise StonebotProtocolError(
+                "DXF_INPUT_INVALID",
+                "stonebot_propose_profile 需要存在的 .dxf 文件。",
+            )
+        name = str(args.get("name") or dxf_path.stem).strip()
+        try:
+            proposal = propose_profile(dxf_path, name=name)
+        except Exception as exc:
+            raise StonebotProtocolError(
+                "PROFILE_PROPOSAL_FAILED",
+                f"画像提议失败: {exc}",
+                allowed_actions=["stonebot_propose_profile"],
+            ) from exc
+        drafts_dir = self.data_root / "profile_drafts"
+        drafts_dir.mkdir(parents=True, exist_ok=True)
+        draft_path = drafts_dir / f"{_safe_id(name, 'profile')}.json"
+        draft_path.write_text(
+            json.dumps(proposal.draft, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        payload = asdict(proposal)
+        payload.update(
+            {
+                "ok": True,
+                "draft_path": str(draft_path),
+                "draft": proposal.draft,
+                "confirmation_required": True,
+                "next_actions": ["stonebot_register_profile"],
+            }
+        )
+        return payload
+
+    def register_profile(self, args: dict[str, Any]) -> dict[str, Any]:
+        dxf_path = Path(str(args.get("dxf_path") or "")).expanduser().resolve()
+        draft_path = Path(
+            str(args.get("draft_path") or "")
+        ).expanduser().resolve()
+        if not dxf_path.is_file() or dxf_path.suffix.lower() != ".dxf":
+            raise StonebotProtocolError(
+                "DXF_INPUT_INVALID",
+                "stonebot_register_profile 需要存在的 .dxf 文件。",
+            )
+        if not draft_path.is_file():
+            raise StonebotProtocolError(
+                "PROFILE_DRAFT_MISSING",
+                "必须先调用 stonebot_propose_profile 生成草稿。",
+            )
+        if not bool(args.get("confirmed", False)):
+            raise StonebotProtocolError(
+                "PROFILE_CONFIRMATION_REQUIRED",
+                "登记画像前必须由用户明确确认，并传 confirmed=true。",
+            )
+        try:
+            result = register_profile(
+                dxf_path,
+                draft_path,
+                force=bool(args.get("force", False)),
+                profiles_root=user_profiles_dir(),
+            )
+        except (ValueError, FileExistsError) as exc:
+            raise StonebotProtocolError(
+                "PROFILE_REGISTRATION_FAILED",
+                f"画像登记失败: {exc}",
+                allowed_actions=["stonebot_propose_profile"],
+            ) from exc
+        result = dict(result)
+        result.update(
+            {
+                "ok": True,
+                "profiles_root": str(user_profiles_dir()),
+                "next_actions": ["stonebot_analyze_drawing"],
+            }
+        )
+        return result
+
     def analyze_drawing(self, args: dict[str, Any]) -> dict[str, Any]:
         dxf_path = Path(str(args.get("dxf_path") or "")).expanduser()
         if not dxf_path.exists():
@@ -248,9 +338,7 @@ class PluginJobService:
             ranked = []
             try:
                 fingerprint = analyze_drawing(dxf_path)
-                profiles = load_profiles(
-                    PROJECT_ROOT / "drawing_profiles"
-                )
+                profiles = load_merged_profiles()
                 ranked = rank_profiles(fingerprint, profiles)
                 ambiguity = ambiguous_profile_candidates(
                     fingerprint,
@@ -309,7 +397,7 @@ class PluginJobService:
             "dxf_path": str(dxf_path),
             "output_dir": str(output_dir),
             "initial": {
-                "skip_unnumbered": bool(args.get("skip_unnumbered", True)),
+                "skip_unnumbered": bool(args.get("skip_unnumbered", False)),
                 "cold_start": bool(args.get("cold_start", False)),
                 "use_template": bool(args.get("use_template", False)),
             },
@@ -339,6 +427,15 @@ class PluginJobService:
 
     def start_job(self, args: dict[str, Any]) -> dict[str, Any]:
         """Validate configuration and start one guided audit/nest job."""
+        if bool(args.get("skip_unnumbered", False)):
+            raise StonebotProtocolError(
+                "NUMBERING_DECISION_REQUIRED",
+                (
+                    "新任务不再允许 skip_unnumbered=true；"
+                    "未知编号必须由用户确认归属后才能进入排板。"
+                ),
+                allowed_actions=["stonebot_start_job"],
+            )
         raw_nesting = args.get("nesting")
         if not isinstance(raw_nesting, dict):
             raise StonebotProtocolError(
@@ -1394,6 +1491,69 @@ class PluginJobService:
         self._sync_manifest(job_id, runtime)
         return self._public_state(runtime, manifest)
 
+    def nest_workbook(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Explicit workbook-list bridge mode with a pinned rule snapshot."""
+        workbook_raw = str(args.get("workbook_path") or "").strip()
+        output_raw = str(args.get("output_directory") or "").strip()
+        if not workbook_raw:
+            raise StonebotProtocolError(
+                "WORKBOOK_PATH_REQUIRED",
+                "stonebot_nest_workbook 必须提供 workbook_path。",
+            )
+        if not output_raw:
+            raise StonebotProtocolError(
+                "OUTPUT_DIRECTORY_REQUIRED",
+                "工作簿排板必须由用户明确选择 output_directory。",
+            )
+        workbook_path = Path(workbook_raw).expanduser().resolve()
+        if workbook_path.suffix.lower() != ".xlsx" or not workbook_path.is_file():
+            raise StonebotProtocolError(
+                "WORKBOOK_INPUT_INVALID",
+                "工作簿清单模式只接受存在的 .xlsx 文件。",
+            )
+        output_dir = Path(output_raw).expanduser().resolve()
+        output_dir.mkdir(parents=True, exist_ok=True)
+        config_path = args.get("config_path")
+        config_payload = args.get("config")
+        replay_plan = args.get("replay_plan")
+        if replay_plan is None and config_payload is None and not config_path:
+            raise StonebotProtocolError(
+                "WORKBOOK_CONFIG_REQUIRED",
+                "优化模式必须提供 config 或 config_path；回放模式提供 replay_plan。",
+            )
+        rule = self.rule_registry.active()
+        binding = self.rule_registry.bind(
+            rule.ruleset_id,
+            rule.version,
+        )
+        rule_payload = self.rule_registry.snapshot_for(binding)
+        output_path = output_dir / f"{workbook_path.stem}_list_nested.dxf"
+        plan_path = output_dir / f"{workbook_path.stem}_nesting_plan.json"
+        try:
+            result = run_workbook_nesting(
+                workbook_path,
+                output_path,
+                config=config_payload if config_payload is not None else config_path,
+                plan_out=plan_path,
+                replay_plan=replay_plan,
+                rule_snapshot=rule_payload,
+            )
+        except (ReproductionError, ValueError, FileNotFoundError) as exc:
+            raise StonebotProtocolError(
+                "WORKBOOK_NESTING_FAILED",
+                f"工作簿清单排板失败: {exc}",
+                allowed_actions=["stonebot_nest_workbook"],
+            ) from exc
+        result.update(
+            {
+                "ok": True,
+                "mode": "workbook_list_bridge",
+                "rule_binding": binding.model_dump(mode="json"),
+                "output_directory": str(output_dir),
+            }
+        )
+        return result
+
     def confirm_nesting(self, args: dict[str, Any]) -> dict[str, Any]:
         job_id = self._require_job_id(args)
         runtime, manifest = self._runtime_and_manifest(job_id)
@@ -2298,6 +2458,59 @@ class PluginJobService:
             ),
         }
 
+    def authorize_tool(self, tool_name: str) -> None:
+        """Gate protected-package tools before any business handler runs."""
+        guard = self.license_guard
+        if guard is None or not hasattr(guard, "require_tool_access"):
+            return
+        try:
+            guard.require_tool_access(tool_name)
+        except OfflineLicenseRequired as exc:
+            raise StonebotProtocolError(
+                "OFFLINE_LICENSE_REQUIRED",
+                exc.status.reason or "离线设备许可未激活或已失效。",
+                details={
+                    **exc.status.to_dict(),
+                    "request_path": str(
+                        self.data_root / "license" / "offline-request.json"
+                    ),
+                },
+                allowed_actions=[
+                    "stonebot_license_status",
+                    "stonebot_import_license",
+                ],
+            ) from exc
+
+    def import_license(self, args: dict[str, Any]) -> dict[str, Any]:
+        guard = self.license_guard
+        if guard is None or not hasattr(guard, "import_license"):
+            raise StonebotProtocolError(
+                "LICENSE_IMPORT_UNAVAILABLE",
+                "当前开发运行时未启用离线许可。",
+            )
+        license_path = str(args.get("license_path") or "").strip()
+        if not license_path:
+            raise StonebotProtocolError(
+                "LICENSE_PATH_REQUIRED",
+                "stonebot_import_license 必须提供 license_path。",
+            )
+        try:
+            status = guard.import_license(license_path)
+        except Exception as exc:
+            raise StonebotProtocolError(
+                "OFFLINE_LICENSE_INVALID",
+                f"离线许可导入失败: {exc}",
+                allowed_actions=[
+                    "stonebot_license_status",
+                    "stonebot_import_license",
+                ],
+            ) from exc
+        return {
+            "ok": True,
+            "license": status.to_dict(),
+            "next_actions": ["stonebot_get_agent_contract"],
+        }
+
     def export_task_capsule(self, args: dict[str, Any]) -> dict[str, Any]:
         """Export the complete resumable job state as a portable capsule."""
         job_id = self._require_job_id(args)
@@ -2697,7 +2910,7 @@ class PluginJobService:
             quick=bool((config or {}).get("quick", True)),
             certified=bool((config or {}).get("certified", False)),
             pairing=bool((config or {}).get("pairing", False)),
-            skip_unnumbered=bool(initial.get("skip_unnumbered", True)),
+            skip_unnumbered=bool(initial.get("skip_unnumbered", False)),
             beam=bool((config or {}).get("beam", True)),
             beam_width=(config or {}).get("beam_width"),
             compress=bool((config or {}).get("compress", True)),
@@ -2732,6 +2945,17 @@ class PluginJobService:
             use_template=bool(initial.get("use_template", False)),
             cold_start=bool(initial.get("cold_start", False)),
         )
+        runtime.context.strict_numbering = bool(manifest.get("rules"))
+        if config:
+            runtime.context.uniform_sheet_mode = config.get(
+                "uniform_sheet_mode"
+            )
+            runtime.context.target_sheet_count = config.get(
+                "target_sheet_count"
+            )
+            runtime.context.cad_output_profile = str(
+                config.get("cad_output_profile") or "r1_ac1027_utf8"
+            )
         if restore_session is not None:
             stage = runtime.session.stage
             runtime.last_result = AgentLoopResult(
@@ -2770,6 +2994,36 @@ class PluginJobService:
             ) from exc
 
     def _normalize_nesting_config(
+        self,
+        args: dict[str, Any],
+        *,
+        rule: RuleVersion | None = None,
+    ) -> dict[str, Any]:
+        """Translate the shared Core configuration gate to MCP errors."""
+        try:
+            return normalize_nesting_config(
+                args,
+                rule=rule,
+                allow_legacy=rule is None,
+            )
+        except NestingConfigurationError as exc:
+            allowed_actions = [
+                "stonebot_configure_nesting",
+                "stonebot_start_job",
+            ]
+            code = (
+                "NESTING_CONFIG_INCOMPLETE"
+                if exc.code == "NESTING_PARAMETERS_REQUIRED"
+                else exc.code
+            )
+            raise StonebotProtocolError(
+                code,
+                exc.message,
+                details=exc.details,
+                allowed_actions=allowed_actions,
+            ) from exc
+
+    def _normalize_nesting_config_legacy(
         self,
         args: dict[str, Any],
         *,
@@ -3004,6 +3258,15 @@ class PluginJobService:
         )
         runtime.context.candidate_mode = str(
             config.get("candidate_mode", "bbox")
+        )
+        runtime.context.uniform_sheet_mode = config.get(
+            "uniform_sheet_mode"
+        )
+        runtime.context.target_sheet_count = config.get(
+            "target_sheet_count"
+        )
+        runtime.context.cad_output_profile = str(
+            config.get("cad_output_profile") or "r1_ac1027_utf8"
         )
         suffix = (
             f"{int(runtime.context.width_mm)}"

@@ -1330,3 +1330,69 @@ def reproduce_nesting_plan(
         "extents": [float(value) for value in extents],
         "readback": readback,
     }
+
+
+def run_workbook_nesting(
+    input_path: str | Path,
+    output_path: str | Path,
+    *,
+    config: str | Path | dict | None = None,
+    plan_out: str | Path | None = None,
+    replay_plan: str | Path | None = None,
+    rule_snapshot: dict | None = None,
+) -> dict:
+    """Run optimize-then-reproduce or replay through one reusable entry."""
+    input_path = Path(input_path)
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    if replay_plan is not None:
+        result = reproduce_nesting_plan(
+            input_path,
+            output_path,
+            Path(replay_plan),
+        )
+        result["plan_out"] = str(Path(replay_plan))
+        return result
+    if config is None:
+        raise ReproductionError("优化模式必须提供 config")
+    config_payload = load_workbook_nesting_config(config)
+    plan = create_plan_from_workbook(input_path, config_payload)
+    if rule_snapshot is not None:
+        plan["rule_snapshot"] = rule_snapshot
+    plan_path = (
+        Path(plan_out)
+        if plan_out is not None
+        else output_path.with_name(output_path.stem + "_plan.json")
+    )
+    plan_path.parent.mkdir(parents=True, exist_ok=True)
+    plan_path.write_text(
+        json.dumps(plan, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    result = reproduce_nesting_plan(input_path, output_path, plan_path)
+    profile_id = str(
+        config_payload["output"].get(
+            "profile_id",
+            "autocad2023_chinese",
+        )
+    )
+    plan.setdefault("expected", {}).setdefault("outputs", {})[profile_id] = {
+        "dxf_version": str(config_payload["output"]["dxf_version"]),
+        "encoding": str(
+            config_payload["output"].get("text_encoding", "utf-8")
+        ),
+        "notes_font": str(
+            config_payload["output"].get("notes_font", "simhei.ttf")
+        ),
+        "sha256": result["output_sha256"],
+        "size_bytes": result["output_size_bytes"],
+    }
+    plan_path.write_text(
+        json.dumps(plan, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    result["hash_matches_plan"] = True
+    result["plan_out"] = str(plan_path)
+    result["optimization"] = plan.get("optimization", {})
+    result["rule_snapshot"] = plan.get("rule_snapshot")
+    return result

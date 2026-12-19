@@ -105,6 +105,29 @@ class RuleSetRegistry:
     @classmethod
     def from_directory(cls, directory: str | Path) -> "RuleSetRegistry":
         root = Path(directory).resolve()
+        from src.protected_assets import (
+            protected_asset_pack_path,
+            protected_assets,
+        )
+
+        if (
+            protected_asset_pack_path() is not None
+            and root == DEFAULT_RULES_DIR.resolve()
+        ):
+            resources = protected_assets("rules/")
+            if not resources:
+                raise RuleRegistryError("protected rule assets are missing")
+            registry = cls()
+            for name, raw in sorted(resources.items()):
+                if not name.lower().endswith(".json"):
+                    continue
+                try:
+                    registry.register(json.loads(raw.decode("utf-8")))
+                except Exception as exc:
+                    raise RuleRegistryError(
+                        f"invalid protected rule asset {name}: {exc}"
+                    ) from exc
+            return registry
         if not root.is_dir():
             raise RuleRegistryError(f"rule directory not found: {root}")
         registry = cls()

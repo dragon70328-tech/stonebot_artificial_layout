@@ -199,7 +199,39 @@ def _matched_original_number_count(
 def _assign_numbers(ctx: JobContext, args: dict[str, Any]) -> dict[str, Any]:
     if not ctx.parts_data:
         raise ValueError("assign_numbers requires read_dxf to run first")
+    numbering_mode = str(args.get("numbering_mode") or "original").strip()
+    if numbering_mode not in {
+        "original",
+        "conflict_suffix",
+        "auto_prefix",
+        "custom_mapping",
+    }:
+        raise ValueError(
+            "numbering_mode must be original, conflict_suffix, "
+            "auto_prefix or custom_mapping"
+        )
+    missing_original = [
+        str(part.get("id", index))
+        for index, part in enumerate(ctx.parts_data)
+        if not str(part.get("original_number") or "").strip()
+    ]
+    if (
+        ctx.strict_numbering
+        and missing_original
+        and numbering_mode == "original"
+    ):
+        raise ValueError(
+            "numbering blocked: "
+            f"{len(missing_original)} panel(s) have no confirmed original "
+            "number; ask the user to map them or explicitly select "
+            "numbering_mode=auto_prefix"
+        )
     ctx.skip_unnumbered = bool(args.get("skip_unnumbered", ctx.skip_unnumbered))
+    if ctx.strict_numbering and ctx.skip_unnumbered:
+        raise ValueError(
+            "numbering blocked: skip_unnumbered is forbidden in production; "
+            "missing numbers must be confirmed instead of dropped"
+        )
     matched_numbers = _matched_original_number_count(ctx.parts_data)
     text_entities = _text_entity_count(ctx)
     if (
@@ -242,6 +274,7 @@ def _assign_numbers(ctx: JobContext, args: dict[str, Any]) -> dict[str, Any]:
         "parts": len(parts),
         "skipped_material_numbers": len(skipped_material_numbers),
         "skip_unnumbered": ctx.skip_unnumbered,
+        "numbering_mode": numbering_mode,
     }
 
 
@@ -450,6 +483,18 @@ def _nest_parts(ctx: JobContext, args: dict[str, Any]) -> dict[str, Any]:
 
     optimizer_stats: dict[str, Any] = {}
     saw_clearance_mm = _saw_clearance_mm(ctx)
+    target_sheet_count = args.get("target_sheet_count", ctx.target_sheet_count)
+    if target_sheet_count is not None:
+        expected_mode = "fixed_sheet_uniform"
+        if ctx.uniform_sheet_mode != expected_mode:
+            raise ValueError(
+                "target_sheet_count requires uniform_sheet_mode="
+                f"{expected_mode}"
+            )
+        target_sheet_count = int(target_sheet_count)
+        if target_sheet_count < 1:
+            raise ValueError("target_sheet_count must be positive")
+        ctx.target_sheet_count = target_sheet_count
     outcome = nest_groups(
         ctx.parts,
         groups,
@@ -479,6 +524,7 @@ def _nest_parts(ctx: JobContext, args: dict[str, Any]) -> dict[str, Any]:
         low_fill_threshold=low_fill_threshold,
         candidate_mode=candidate_mode,
         saw_clearance_mm=saw_clearance_mm,
+        target_sheet_count=target_sheet_count,
         rule=ctx.rule_version,
     )
     ctx.nesting_outcome = outcome
@@ -490,6 +536,8 @@ def _nest_parts(ctx: JobContext, args: dict[str, Any]) -> dict[str, Any]:
         "yield_rate": round(ctx.result.yield_rate, 2),
         "elapsed_seconds": round(outcome.elapsed_seconds, 1),
         "certified": bool(optimizer_stats.get("certified")),
+        "uniform_sheet_mode": ctx.uniform_sheet_mode,
+        "target_sheet_count": ctx.target_sheet_count,
         "strategy_policy_id": optimizer_stats.get("strategy_policy_id"),
         "revision": revision_info,
     }
@@ -614,6 +662,11 @@ def _write_dxf(ctx: JobContext, args: dict[str, Any]) -> dict[str, Any]:
                 if isinstance(notes_request.feedback, dict)
                 else None
             ),
+            cad_output_profile=(
+                notes_request.feedback.get("cad_output_profile")
+                if isinstance(notes_request.feedback, dict)
+                else ctx.cad_output_profile
+            ),
         )
     else:
         notes_lines = build_nesting_notes(
@@ -625,12 +678,14 @@ def _write_dxf(ctx: JobContext, args: dict[str, Any]) -> dict[str, Any]:
             nesting_profile=ctx.nesting_profile,
             active_revision_id=ctx.active_revision_id,
             seed=ctx.seed,
+            cad_output_profile=ctx.cad_output_profile,
         )
     write_nested_dxf(
         deliverable,
         path,
         unit_system=ctx.unit.value,
         notes_lines=notes_lines,
+        cad_output_profile=ctx.cad_output_profile,
     )
     # 回读门禁：写出的 DXF 必须能读回且与期望布局逐件一致，
     # 否则删除文件并拒绝交付（fail closed）。

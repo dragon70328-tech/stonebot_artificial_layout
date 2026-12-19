@@ -708,6 +708,29 @@
               <input id="param-nfp-lite" type="checkbox">
               水刀/激光凹槽接触候选
             </label>
+            <label class="checkbox-field">
+              <input id="param-usable-includes-oversize" type="checkbox">
+              可利用尺寸含让尺
+            </label>
+            <label class="checkbox-field">
+              <input id="param-circular-saw-enabled" type="checkbox">
+              启用圆盘锯让刀
+            </label>
+            <label class="field">锯片直径 mm
+              <input id="param-circular-saw-diameter" type="number" min="1" step="1" value="350" disabled>
+            </label>
+            <label class="field">下切额外量 mm
+              <input id="param-saw-plunge-extra" type="number" min="0" step="0.1" value="2" disabled>
+            </label>
+            <label class="field">让刀安全余量 mm
+              <input id="param-saw-safety-margin" type="number" min="0" step="0.1" value="0" disabled>
+            </label>
+            <label class="field">CAD 输出画像
+              <select id="param-cad-output-profile">
+                <option value="r1_ac1027_utf8">R1 默认（AC1027 / UTF-8）</option>
+                <option value="autocad2023_chinese">AutoCAD 2023 中文（AC1032 / SimHei）</option>
+              </select>
+            </label>
           </div>
           <div id="derived-size" class="derived-size">实际可用尺寸：3200 × 1800 mm</div>
         </details>
@@ -802,6 +825,12 @@
       oversizeWidth: document.getElementById("param-oversize-width"),
       oversizeHeight: document.getElementById("param-oversize-height"),
       kerf: document.getElementById("param-kerf"),
+      usableIncludesOversize: document.getElementById("param-usable-includes-oversize"),
+      circularSawEnabled: document.getElementById("param-circular-saw-enabled"),
+      circularSawDiameter: document.getElementById("param-circular-saw-diameter"),
+      sawPlungeExtra: document.getElementById("param-saw-plunge-extra"),
+      sawSafetyMargin: document.getElementById("param-saw-safety-margin"),
+      cadOutputProfile: document.getElementById("param-cad-output-profile"),
       lowFillRework: document.getElementById("param-low-fill-rework"),
       lowFillThreshold: document.getElementById("param-low-fill-threshold"),
       rectFast: document.getElementById("param-rect-fast"),
@@ -890,7 +919,36 @@
         kerf_mm: kerf,
         process,
         profile: process === "waterjet" ? "waterjet" : process === "laser" ? "laser" : "min_sheets",
-        rotation_degrees: process === "bridge" ? [0, 90, 180, 270] : null,
+        rotation_degrees: [0, 90, 180, 270],
+        free_rotation: process !== "bridge",
+        usable_includes_oversize: Boolean(
+          parameterEls.usableIncludesOversize
+          && parameterEls.usableIncludesOversize.checked
+        ),
+        circular_saw_enabled: Boolean(
+          parameterEls.circularSawEnabled
+          && parameterEls.circularSawEnabled.checked
+        ),
+        cad_output_profile: parameterEls.cadOutputProfile
+          ? parameterEls.cadOutputProfile.value
+          : "r1_ac1027_utf8",
+        ...(parameterEls.circularSawEnabled
+          && parameterEls.circularSawEnabled.checked
+          ? {
+              circular_saw_diameter_mm: parameterNumber(
+                parameterEls.circularSawDiameter,
+                350
+              ),
+              saw_plunge_extra_mm: parameterNumber(
+                parameterEls.sawPlungeExtra,
+                2
+              ),
+              saw_safety_margin_mm: parameterNumber(
+                parameterEls.sawSafetyMargin,
+                0
+              ),
+            }
+          : {}),
         allow_shared_edge: true,
         ...ui.optimizerParameters({
           process,
@@ -899,7 +957,6 @@
           lowFillThreshold,
           nfpLite: parameterEls.nfpLite.checked,
         }),
-        skip_unnumbered: true,
       };
     }
 

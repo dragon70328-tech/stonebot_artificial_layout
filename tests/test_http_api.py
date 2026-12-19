@@ -122,6 +122,14 @@ def _job_request(tmp_path):
         width_mm=3200,
         height_mm=1600,
         thickness_mm=20,
+        process="bridge",
+        kerf_mm=5,
+        rotation_degrees=[0, 90],
+        free_rotation=False,
+        oversize_width_mm=0,
+        oversize_height_mm=0,
+        usable_includes_oversize=False,
+        circular_saw_enabled=False,
         profile="min_sheets",
         provider="queue",
         trials=1,
@@ -129,7 +137,7 @@ def _job_request(tmp_path):
         budget=0,
         quick=True,
         pairing=False,
-        skip_unnumbered=True,
+        skip_unnumbered=False,
     )
 
 

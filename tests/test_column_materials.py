@@ -168,7 +168,8 @@ def test_numbered_dxf_writes_part_material_and_header_labels(tmp_path):
         for entity in written.modelspace()
         if entity.dxf.layer == "MATERIALS"
     ]
-    assert sorted(tags) == ["ST-6", "ST-7/ST-8"]
+    assert sorted(tag.split()[0] for tag in tags) == ["ST-6", "ST-7/ST-8"]
+    assert all("20mm" in tag for tag in tags)
 
     header_layer = [
         entity
@@ -199,7 +200,8 @@ def test_numbered_dxf_writes_part_material_and_header_labels(tmp_path):
         )
     }
     assert len(tagged) == 2
-    assert set(tagged.values()) == {3}
+    # 轮廓 + 编号 + 材料/厚度 + 水平尺寸 + 垂直尺寸。
+    assert set(tagged.values()) == {5}
 
 
 def test_numbered_dxf_without_materials_has_no_material_layers(tmp_path):

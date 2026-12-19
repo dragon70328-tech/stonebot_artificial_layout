@@ -21,6 +21,7 @@ from src.drawing_profile import DrawingIssue, load_profile
 from src.job_context import JobContext
 from src.models import NestingResult, Part, Sheet
 from src.nesting_contracts import NestingRevision
+from src.profile_paths import profile_roots
 from src.units import UnitSystem
 from src.workflow import GroupNestingOutcome
 
@@ -318,9 +319,11 @@ def restore_context_snapshot(
     context.unit = UnitSystem(payload.get("unit", UnitSystem.METRIC.value))
     profile_name = payload.get("profile_name")
     if profile_name:
-        profile_path = PROJECT_ROOT / "drawing_profiles" / f"{profile_name}.json"
-        if profile_path.exists():
-            context.drawing_profile = load_profile(profile_path)
+        for root in reversed(profile_roots()):
+            profile_path = root / f"{profile_name}.json"
+            if profile_path.exists():
+                context.drawing_profile = load_profile(profile_path)
+                break
     context.drawing_profile_source = payload.get("profile_source")
     context.drawing_profile_override = _decode(
         payload.get("profile_override")

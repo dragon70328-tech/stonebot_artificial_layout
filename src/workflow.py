@@ -31,6 +31,8 @@ from src.deepnest_engine import nest_parts_deepnest
 from src.dxf_reader import read_dxf
 from src.input_guard import DXFInputLimits, guarded_read
 from src.models import NestingResult, Part, Sheet
+from src.profile_paths import load_merged_cases, load_merged_profiles
+from src.uniform_nesting import balance_nesting_result
 from src.nesting import nest_parts, validate_nesting
 from src.numbering import assign_numbers
 from src.pairing import nest_parts_deepnest_paired
@@ -67,12 +69,10 @@ def resolve_drawing_profile(dxf_path: str, *, use_case_library: bool = True):
     """
     try:
         fingerprint = analyze_drawing(dxf_path)
-        profiles = load_profiles(PROJECT_ROOT / "drawing_profiles")
+        profiles = load_merged_profiles()
         case_match = None
         if use_case_library:
-            cases = load_cases(
-                PROJECT_ROOT / "drawing_profiles" / "validated_cases"
-            )
+            cases = load_merged_cases()
             case_match = match_case(
                 fingerprint, cases, min_score=MIN_CASE_SCORE
             )
@@ -797,6 +797,7 @@ def nest_groups(parts, groups, width_mm, height_mm, special_w, special_h,
                 low_fill_threshold=0.6, candidate_mode="bbox",
                 saw_clearance_mm=None,
                 certified=False,
+                target_sheet_count=None,
                 rule: RuleVersion | None = None) -> GroupNestingOutcome:
     """Nest every material group and combine into a single NestingResult."""
     t0 = time.time()
@@ -850,6 +851,52 @@ def nest_groups(parts, groups, width_mm, height_mm, special_w, special_h,
         )
 
     result = combine_nesting_results(group_results)
+    if target_sheet_count is not None:
+        balanced = balance_nesting_result(
+            result,
+            int(target_sheet_count),
+            rule=rule,
+        )
+        old_by_group = {
+            str(item["material_group"]): item for item in material_summary
+        }
+        material_summary = []
+        for group in groups:
+            label = group or "ALL"
+            sheets = [
+                sheet
+                for sheet in balanced.sheets
+                if (
+                    group is None
+                    or (
+                        sheet.parts
+                        and nesting_group_key(sheet.parts[0]) == group
+                    )
+                )
+            ]
+            old = old_by_group.get(str(label), {})
+            material_summary.append(
+                {
+                    "material_group": label,
+                    "part_count": (
+                        sum(len(sheet.parts) for sheet in sheets)
+                        if group is None
+                        else old.get("part_count", 0)
+                    ),
+                    "sheets": len(sheets),
+                    "yield_rate": (
+                        round(sum(sheet.used_area for sheet in sheets) / sum(
+                            sheet.total_area for sheet in sheets
+                        ) * 100.0, 2)
+                        if sheets and sum(sheet.total_area for sheet in sheets)
+                        else 0.0
+                    ),
+                    "theoretical_min_sheets": old.get(
+                        "theoretical_min_sheets", 0
+                    ),
+                }
+            )
+        result = balanced
     return GroupNestingOutcome(
         result=result,
         material_summary=material_summary,

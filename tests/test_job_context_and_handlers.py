@@ -169,7 +169,7 @@ def test_real_handlers_report_zero_matched_parts_before_dxf_write(tmp_path):
     handlers["analyze_drawing"]({"path": str(dxf_path)})
     handlers["read_dxf"]({"path": str(dxf_path)})
 
-    with pytest.raises(ValueError, match="numbering blocked: 0 panels"):
+    with pytest.raises(ValueError, match="automatic numbering blocked"):
         handlers["assign_numbers"]({"path": str(dxf_path)})
     assert not context.parts
 

@@ -13,9 +13,9 @@ from typing import Any
 from src.rule_registry import DEFAULT_RULE_REGISTRY
 
 
-PLUGIN_VERSION = "0.4.0"
+PLUGIN_VERSION = "0.5.0"
 SCHEMA_VERSION = "0.1.0"
-MCP_CONTRACT_VERSION = "0.3.0"
+MCP_CONTRACT_VERSION = "0.4.0"
 MCP_PROTOCOL_VERSION = "2025-06-18"
 _ACTIVE_NESTING_RULE = DEFAULT_RULE_REGISTRY.active()
 _NESTING_REQUIRED_FIELDS = list(
@@ -76,6 +76,50 @@ def _decision() -> dict[str, Any]:
 
 
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
+    {
+        "name": "stonebot_propose_profile",
+        "description": (
+            "Analyze a new DXF and write a candidate drawing-profile draft "
+            "into the writable user profile area. This never activates the "
+            "profile; show questions and wait for explicit user confirmation."
+        ),
+        "inputSchema": _object_schema(
+            {
+                "dxf_path": {"type": "string", "minLength": 1},
+                "name": {"type": "string", "minLength": 1},
+            },
+            ["dxf_path"],
+        ),
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "stonebot_register_profile",
+        "description": (
+            "Register a previously proposed profile draft into the writable "
+            "per-user profile overlay after explicit user confirmation. "
+            "Requires confirmed=true and preserves built-in profiles."
+        ),
+        "inputSchema": _object_schema(
+            {
+                "dxf_path": {"type": "string", "minLength": 1},
+                "draft_path": {"type": "string", "minLength": 1},
+                "confirmed": {"type": "boolean"},
+                "force": {"type": "boolean", "default": False},
+            },
+            ["dxf_path", "draft_path", "confirmed"],
+        ),
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        },
+    },
     {
         "name": "stonebot_analyze_drawing",
         "description": (
@@ -290,6 +334,21 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                             "enum": ["bbox", "nfp_lite"],
                             "default": "bbox",
                         },
+                        "uniform_sheet_mode": {
+                            "type": "string",
+                            "enum": ["fixed_sheet_uniform"],
+                        },
+                        "target_sheet_count": {
+                            "type": "integer",
+                            "minimum": 1,
+                        },
+                        "cad_output_profile": {
+                            "type": "string",
+                            "enum": [
+                                "r1_ac1027_utf8",
+                                "autocad2023_chinese",
+                            ],
+                        },
                     },
                 },
             },
@@ -404,6 +463,31 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "overwrite": {"type": "boolean", "default": False},
             },
             ["dxf_path", "spec_code"],
+        ),
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "stonebot_nest_workbook",
+        "description": (
+            "Explicit workbook-list bridge nesting mode. Accepts an .xlsx "
+            "workbook plus a project column-block config (or a pinned replay "
+            "plan), binds the active R1 rule snapshot, writes the DXF and "
+            "reproducible plan only into the user-supplied output_directory."
+        ),
+        "inputSchema": _object_schema(
+            {
+                "workbook_path": {"type": "string", "minLength": 1},
+                "output_directory": {"type": "string", "minLength": 1},
+                "config": {"type": "object"},
+                "config_path": {"type": "string"},
+                "replay_plan": {"type": "string"},
+            },
+            ["workbook_path", "output_directory"],
         ),
         "annotations": {
             "readOnlyHint": False,
@@ -546,6 +630,21 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "type": "string",
                     "enum": ["bbox", "nfp_lite"],
                     "default": "bbox",
+                },
+                "uniform_sheet_mode": {
+                    "type": "string",
+                    "enum": ["fixed_sheet_uniform"],
+                },
+                "target_sheet_count": {
+                    "type": "integer",
+                    "minimum": 1,
+                },
+                "cad_output_profile": {
+                    "type": "string",
+                    "enum": [
+                        "r1_ac1027_utf8",
+                        "autocad2023_chinese",
+                    ],
                 },
             },
             ["job_id", *_NESTING_REQUIRED_FIELDS],
@@ -1222,6 +1321,24 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "inputSchema": _object_schema({}),
         "annotations": {
             "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "stonebot_import_license",
+        "description": (
+            "Import a vendor-signed offline license bound to this "
+            "installation. Other business tools remain blocked until the "
+            "license verifies successfully."
+        ),
+        "inputSchema": _object_schema(
+            {"license_path": {"type": "string", "minLength": 1}},
+            ["license_path"],
+        ),
+        "annotations": {
+            "readOnlyHint": False,
             "destructiveHint": False,
             "idempotentHint": True,
             "openWorldHint": False,

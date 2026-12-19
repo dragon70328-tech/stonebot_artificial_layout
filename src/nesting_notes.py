@@ -77,6 +77,7 @@ def build_nesting_notes(
     algorithm: str | None = None,
     seed: int | None = None,
     optimizer: dict[str, Any] | None = None,
+    cad_output_profile: str | None = None,
 ) -> list[str]:
     """Build stable NOTES lines from the deliverable revision and task rules."""
     lines = [
@@ -172,6 +173,14 @@ def build_nesting_notes(
             f" | beam={bool(optimizer.get('beam', True))}"
             f" | compress={bool(optimizer.get('compress', True))}"
         )
+        if optimizer.get("uniform_sheet_mode"):
+            lines.append(
+                "定板数均衡模式: "
+                f"{optimizer.get('uniform_sheet_mode')}"
+                f" | 目标板数: {optimizer.get('target_sheet_count')}"
+            )
+    if cad_output_profile:
+        lines.append(f"CAD 输出画像: {cad_output_profile}")
     return lines
 
 

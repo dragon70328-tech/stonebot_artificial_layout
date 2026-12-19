@@ -124,7 +124,10 @@ def build_nesting_request(ctx: "JobContext") -> NestingRequest:
             "low_fill_rework": ctx.low_fill_rework,
             "low_fill_threshold": ctx.low_fill_threshold,
             "candidate_mode": ctx.candidate_mode,
+            "uniform_sheet_mode": ctx.uniform_sheet_mode,
+            "target_sheet_count": ctx.target_sheet_count,
         },
+        "cad_output_profile": ctx.cad_output_profile,
         # 认证血缘：算法版本 + 依赖环境 + 图纸画像摘要全部进 digest，
         # 任何一项变化都会产生不同的 request_id —— 结果只在同一
         # 血缘下承诺逐位一致。
@@ -137,6 +140,7 @@ def build_nesting_request(ctx: "JobContext") -> NestingRequest:
         "sheet": sheet,
         "process": process,
         "rule_binding": ctx.rule_binding,
+        "target_sheet_count": ctx.target_sheet_count,
         "feedback": feedback,
         "seed": ctx.seed,
         "budget_seconds": ctx.budget,

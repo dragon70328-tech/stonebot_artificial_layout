@@ -19,6 +19,7 @@ from src.local_runtime import (  # noqa: E402
 from src.license_client import LicenseServiceClient, LocalSessionStore  # noqa: E402
 from src.licensing import build_license_guard  # noqa: E402
 from src.mcp_server import serve_stdio  # noqa: E402
+from src.offline_license import OfflineLicenseGuard  # noqa: E402
 from src.plugin_service import PluginJobService  # noqa: E402
 
 
@@ -40,6 +41,13 @@ def main(argv: list[str] | None = None) -> int:
         help="Base64 Ed25519 public key used to verify local entitlements.",
     )
     parser.add_argument(
+        "--offline-license-public-key-file",
+        help=(
+            "Pinned Ed25519 public key for the protected offline package; "
+            "required by the packaged launcher."
+        ),
+    )
+    parser.add_argument(
         "--license-service-url",
         help="HTTPS License Service URL, or loopback HTTP for development.",
     )
@@ -59,7 +67,21 @@ def main(argv: list[str] | None = None) -> int:
         with acquire_runtime_instance(layout):
             license_guard = None
             public_key_text = args.license_public_key_file
-            if public_key_text:
+            offline_public_key = args.offline_license_public_key_file
+            if offline_public_key and public_key_text:
+                parser.error(
+                    "offline and online license public key options are "
+                    "mutually exclusive"
+                )
+            if offline_public_key:
+                license_guard = OfflineLicenseGuard(
+                    layout,
+                    Path(offline_public_key)
+                    .read_text(encoding="utf-8")
+                    .strip(),
+                    display_name=args.device_name,
+                )
+            elif public_key_text:
                 service_client = (
                     LicenseServiceClient(
                         args.license_service_url,

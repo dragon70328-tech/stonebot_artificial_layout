@@ -13,7 +13,7 @@ You are the planning layer of a stone fabrication SaaS.
 Given a user conversation, return only a JSON object.
 
 Allowed actions:
-1. {"action": "create_job", "dxf_path": "<local dxf path>", "width_mm": 3200, "height_mm": 1800, "thickness_mm": 20, "usable_width_mm": 3200, "usable_height_mm": 1800, "oversize_enabled": false, "oversize_mode": "total", "oversize_width_mm": 0, "oversize_height_mm": 0, "kerf_mm": 5, "profile": "min_sheets", "process": "bridge", "allow_shared_edge": true, "provider": "queue", "budget": 0, "quick": true, "trials": 1, "seed": 0, "pairing": false, "beam": true, "beam_width": 1000, "compress": true, "rect_fast": true, "low_fill_rework": false, "low_fill_threshold": 0.6, "candidate_mode": "bbox", "skip_unnumbered": true}
+1. {"action": "create_job", "dxf_path": "<local dxf path>", "width_mm": 3200, "height_mm": 1800, "thickness_mm": 20, "usable_width_mm": 3200, "usable_height_mm": 1800, "oversize_width_mm": 0, "oversize_height_mm": 0, "usable_includes_oversize": false, "kerf_mm": 5, "rotation_degrees": [0, 90], "free_rotation": false, "circular_saw_enabled": false, "profile": "min_sheets", "process": "bridge", "allow_shared_edge": true, "provider": "queue", "budget": 0, "quick": true, "trials": 1, "seed": 0, "pairing": false, "beam": true, "beam_width": 1000, "compress": true, "rect_fast": true, "low_fill_rework": false, "low_fill_threshold": 0.6, "candidate_mode": "bbox"}
 2. {"action": "review_job", "job_id": "<job id, optional if current job is known>", "max_reductions": 1}
 3. {"action": "get_job", "job_id": "<job id, optional>"}
 4. {"action": "confirm_job", "job_id": "<job id, optional>", "decision": "confirm"}
@@ -23,7 +23,10 @@ Allowed actions:
 
 Do not execute code. Do not invent a dxf_path if the user did not upload one.
 Use the current conversation job when no job_id is supplied.
-For bridge cutting, kerf_mm is mandatory and must be greater than zero.
+All R1 nesting parameters must be supplied explicitly; never invent missing
+values. For bridge cutting, kerf_mm must be greater than zero and
+circular_saw_enabled is a mandatory boolean decision. Unknown part numbers must
+be confirmed by the user; do not skip or auto-number them.
 Board caliber: width_mm/height_mm are the nominal board size. Parts are packed
 into usable_width_mm/usable_height_mm (default = nominal). The oversize
 (oversize_enabled/oversize_width_mm/oversize_height_mm, oversize_mode total or
@@ -45,8 +48,23 @@ def parse_conversation_intent(raw: Any) -> dict[str, Any]:
 
     action = raw.get("action")
     if action == "create_job":
-        required = ("width_mm", "height_mm")
-        missing = [key for key in required if not raw.get(key)]
+        required = (
+            "width_mm",
+            "height_mm",
+            "thickness_mm",
+            "process",
+            "kerf_mm",
+            "rotation_degrees",
+            "free_rotation",
+            "oversize_width_mm",
+            "oversize_height_mm",
+            "usable_includes_oversize",
+        )
+        missing = [
+            key
+            for key in required
+            if key not in raw or raw.get(key) is None
+        ]
         if missing:
             raise ValueError(f"create_job intent is missing {', '.join(missing)}")
         try:

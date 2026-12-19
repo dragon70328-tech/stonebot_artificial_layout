@@ -98,8 +98,11 @@ TOOL_SPECS: dict[str, ToolSpec] = {
         name="assign_numbers",
         stage=WorkflowStage.AUDITED,
         advances_to=None,
-        description="Assign original/automatic numbers; human confirms next.",
-        fields={"path": "string", "skip_unnumbered": "boolean"},
+        description=(
+            "Assign original numbers, or explicitly choose auto_prefix after "
+            "the user confirms missing numbers; human confirms next."
+        ),
+        fields={"path": "string", "numbering_mode": "string"},
         required=("path",),
     ),
     "confirm_numbering": ToolSpec(

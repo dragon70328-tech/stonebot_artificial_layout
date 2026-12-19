@@ -34,7 +34,12 @@ def _entity_box(entity):
     )
 
 
-def write_notes_block(doc, lines: Iterable[str]) -> list:
+def write_notes_block(
+    doc,
+    lines: Iterable[str],
+    *,
+    font: str | None = None,
+) -> list:
     """Append NOTES below all existing modelspace geometry and verify layout."""
     normalized = _notes_lines(lines)
     if not normalized:
@@ -42,7 +47,9 @@ def write_notes_block(doc, lines: Iterable[str]) -> list:
     if NOTES_LAYER not in doc.layers:
         doc.layers.add(NOTES_LAYER, color=2)
     if NOTES_TEXT_STYLE not in doc.styles:
-        doc.styles.add(NOTES_TEXT_STYLE, font=NOTES_FONT)
+        doc.styles.add(NOTES_TEXT_STYLE, font=font or NOTES_FONT)
+    elif font is not None:
+        doc.styles.get(NOTES_TEXT_STYLE).dxf.font = font
     msp = doc.modelspace()
     existing = list(msp)
     extents = bbox.extents(existing)

@@ -14,10 +14,15 @@ HTTP API and portal.
   `skills/stonebot-artificial-stone-layout/SKILL.md`
 - Deterministic implementation: repository `src/` directory
 
-The Python launcher uses `STONEBOT_PYTHON` when set, otherwise the repository
-`.venv`, otherwise `python` from `PATH`. Plugin data defaults to
-`output/mcp_jobs`; set `STONEBOT_MCP_DATA_ROOT` to isolate development or
-production work.
+The Codex MCP entrypoint launches `scripts/launch_mcp.ps1`. In an installed
+protected package it resolves `%LOCALAPPDATA%\StoneBot\current.json`, starts the
+embedded Python from that version, loads encrypted built-in assets and enables
+offline device-license gating. In the source repository it falls back to
+`STONEBOT_PYTHON`, the repository `.venv`, or `python` from `PATH`.
+
+Development plugin data defaults to `output/mcp_jobs`; the installed runtime
+defaults to `%LOCALAPPDATA%\StoneBot\data`. Set `STONEBOT_MCP_DATA_ROOT` to
+override either layout.
 
 ## Local verification
 

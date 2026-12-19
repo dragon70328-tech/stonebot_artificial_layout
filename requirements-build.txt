@@ -1,0 +1,4 @@
+# Build-only dependencies for protected Windows offline bundles.
+-r requirements.lock.txt
+Cython==3.0.11
+setuptools==80.9.0

@@ -29,6 +29,8 @@ from src.plugin_protocol import (
     tool_result,
 )
 from src.plugin_service import PluginJobService, StonebotProtocolError
+from src.local_runtime import LocalRuntimeLayout
+from src.offline_license import OfflineLicenseGuard
 from src.unified_job_store import UnifiedJobStore
 
 
@@ -179,6 +181,8 @@ class MCPServer:
                 "Tool arguments must be a JSON object.",
             )
         handlers = {
+            "stonebot_propose_profile": self.service.propose_profile,
+            "stonebot_register_profile": self.service.register_profile,
             "stonebot_analyze_drawing": self.service.analyze_drawing,
             "stonebot_start_job": self.service.start_job,
             "stonebot_generate_numbered_dxf": (
@@ -187,6 +191,7 @@ class MCPServer:
             "stonebot_extract_spec_groups": (
                 self.service.extract_spec_groups
             ),
+            "stonebot_nest_workbook": self.service.nest_workbook,
             "stonebot_configure_nesting": self.service.configure_nesting,
             "stonebot_list_drawing_issues": self.service.list_drawing_issues,
             "stonebot_list_correction_targets": (
@@ -242,6 +247,7 @@ class MCPServer:
             ),
             "stonebot_job_status": self.service.job_status,
             "stonebot_license_status": self.service.license_status,
+            "stonebot_import_license": self.service.import_license,
             "stonebot_export_task_capsule": (
                 self.service.export_task_capsule
             ),
@@ -268,6 +274,8 @@ class MCPServer:
                 f"{self.tool_profile!r} profile.",
                 allowed_actions=["stonebot_get_agent_contract"],
             )
+        if callable(getattr(type(self.service), "authorize_tool", None)):
+            self.service.authorize_tool(name)
         # Existing Stonebot modules may emit informational text to stdout.
         # MCP stdio owns stdout for JSON-RPC, so all tool-side output must be
         # redirected to stderr while an invocation is in progress.
@@ -465,6 +473,14 @@ def main(argv: list[str] | None = None) -> int:
         help="Plugin job data directory; defaults to STONEBOT_MCP_DATA_ROOT.",
     )
     parser.add_argument(
+        "--local-root",
+        help="Per-user StoneBot root used for offline device licensing.",
+    )
+    parser.add_argument(
+        "--offline-license-public-key-file",
+        help="Pinned public key enabling offline license gating.",
+    )
+    parser.add_argument(
         "--tool-profile",
         choices=sorted(TOOL_PROFILES),
         default=os.environ.get("STONEBOT_TOOL_PROFILE", "full"),
@@ -480,6 +496,23 @@ def main(argv: list[str] | None = None) -> int:
         stream=sys.stderr,
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
+    layout = (
+        LocalRuntimeLayout.resolve(args.local_root).ensure()
+        if args.local_root
+        else None
+    )
+    guard = None
+    if args.offline_license_public_key_file:
+        if layout is None:
+            parser.error(
+                "--offline-license-public-key-file requires --local-root"
+            )
+        guard = OfflineLicenseGuard(
+            layout,
+            Path(args.offline_license_public_key_file)
+            .read_text(encoding="utf-8")
+            .strip(),
+        )
     serve_stdio(
         service=PluginJobService(
             Path(args.data_root) if args.data_root else None,
@@ -488,6 +521,7 @@ def main(argv: list[str] | None = None) -> int:
                 if os.environ.get("STONEBOT_UNIFIED_JOB_DB")
                 else None
             ),
+            license_guard=guard,
         ),
         tool_profile=args.tool_profile,
     )

@@ -119,7 +119,7 @@ def test_remote_mcp_initializes_tenant_session(remote_client):
 
     assert response.status_code == 200
     tools = response.json()["result"]["tools"]
-    assert len(tools) == 15
+    assert len(tools) == 18
     assert any(
         tool["name"] == "stonebot_advance_until_gate"
         for tool in tools
@@ -662,6 +662,15 @@ def test_rest_jobs_control_plane_lists_and_controls_mcp_jobs(
             project_id="rest-control-plane",
             width_mm=1000,
             height_mm=800,
+                thickness_mm=20,
+                process="bridge",
+                kerf_mm=5,
+                rotation_degrees=[0, 90],
+                free_rotation=False,
+                oversize_width_mm=0,
+                oversize_height_mm=0,
+                usable_includes_oversize=False,
+                circular_saw_enabled=False,
             profile="quick",
         ),
         run_in_background=False,

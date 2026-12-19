@@ -57,6 +57,7 @@
 | 发布与更新 | `backup_runtime.py` | 创建带哈希校验的 Runtime 数据快照 |
 | 发布与更新 | `restore_runtime_snapshot.py` | 将已验证快照恢复到空 Runtime 根目录 |
 | 发布与更新 | `build_release_manifest.py` | 构建并签名发布清单 |
+| 发布与更新 | `build_protected_windows_bundle.py` | 构建 Cython 编译、加密资源、离线许可和 Codex 本地市场的 Windows x64 ZIP |
 | 发布与更新 | `check_update.py` | 检查签名发布源，不执行安装 |
 | 发布与更新 | `install_update.py` | 下载、校验、暂存并激活发布 |
 | 发布与更新 | `rollback_update.py` | 列出或回滚已验证发布 |
@@ -64,6 +65,8 @@
 | 许可 | `license_activate.py` | 激活付费订单并保存本地许可 |
 | 许可 | `license_login.py` | 登录许可服务并保存本地权益 |
 | 许可 | `license_status.py` | 显示本地许可状态 |
+| 许可 | `offline_license_client.py` | 客户端生成设备许可请求、导入签名许可或查询状态 |
+| 许可 | `issue_offline_license.py` | 签发方生成 Ed25519 密钥并离线签发设备许可（禁止进入客户端包） |
 | 夹具 | `fetch_fixtures.py` | 从私有对象存储按 SHA-256 拉取 DXF 夹具 |
 
 ## 命名与验证约定

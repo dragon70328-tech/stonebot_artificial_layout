@@ -90,13 +90,14 @@ def test_nested_insert_is_recognised_and_numbered(tmp_path):
 
     result = ezdxf.readfile(output)
     msp = result.modelspace()
-    assert len(list(msp.query('INSERT[layer=="BLOCKS"]'))) == 1
+    # R1 clean redraw writes recognized geometry only; source INSERT and
+    # auxiliary blocks are deliberately not copied into the review DXF.
+    assert list(msp.query("INSERT")) == []
     assert len(list(msp.query('*[layer=="OUTER"]'))) == 1
     assert len(list(msp.query('*[layer=="HOLES"]'))) == 1
     assert [entity.dxf.text for entity in msp.query('TEXT[layer=="NUMBERS"]')] == [
         "A-1"
     ]
-    assert list(result.blocks.get("PART_BLOCK").query("TEXT")) == []
 
 
 def test_unprofiled_reader_expands_blocks_by_default(tmp_path):

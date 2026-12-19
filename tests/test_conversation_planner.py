@@ -16,24 +16,38 @@ class FakeLLMClient:
         return self.response
 
 
+def _create_intent(**overrides):
+    payload = {
+        "action": "create_job",
+        "width_mm": 3200,
+        "height_mm": 1800,
+        "thickness_mm": 20,
+        "process": "bridge",
+        "kerf_mm": 5,
+        "rotation_degrees": [0, 90],
+        "free_rotation": False,
+        "oversize_width_mm": 0,
+        "oversize_height_mm": 0,
+        "usable_includes_oversize": False,
+    }
+    payload.update(overrides)
+    return payload
+
+
 def test_parse_create_job_allows_missing_dxf_path_for_attachment_fallback():
-    intent = parse_conversation_intent(
-        {"action": "create_job", "width_mm": 3200, "height_mm": 1800}
-    )
+    intent = parse_conversation_intent(_create_intent())
 
     assert intent["width_mm"] == 3200
 
 
 def test_parse_create_job_requires_sheet_dimensions():
     with pytest.raises(ValueError, match="width_mm"):
-        parse_conversation_intent({"action": "create_job", "height_mm": 1800})
+        parse_conversation_intent(_create_intent(width_mm=None))
 
 
 def test_parse_create_job_rejects_non_numeric_dimensions():
     with pytest.raises(ValueError, match="numeric"):
-        parse_conversation_intent(
-            {"action": "create_job", "width_mm": "wide", "height_mm": 1800}
-        )
+        parse_conversation_intent(_create_intent(width_mm="wide"))
 
 
 def test_parse_review_job_allows_missing_job_id_for_active_job_fallback():

@@ -1,7 +1,7 @@
-"""原位 DXF = 源图副本 + 去旧标注 + 重分层 + 加编号。
+"""R1 原位 DXF：只重画已识别零件并重建必要尺寸。
 
-要求：移除源图旧编号文字、文字说明和尺寸标注，保留几何、填充、单位与
-精度；没有分层的图纸按语义重新分层，并由 StoneBot 写入新编号和材料说明。
+源图的辅助几何、填充、旧文字和旧标注不进入输出；源图只用于读取标注样式。
+输出按语义分层，并重新生成编号、材料说明和长宽尺寸。
 """
 
 from __future__ import annotations
@@ -78,7 +78,7 @@ def _numbered(tmp_path: Path):
     return source, output, parts, ezdxf.readfile(output)
 
 
-def test_source_annotations_and_dimensions_are_removed_while_fill_is_kept(
+def test_source_auxiliary_geometry_is_not_copied_and_dimensions_are_rebuilt(
     tmp_path,
 ):
     source_path, _output, _parts, doc = _numbered(tmp_path)
@@ -88,9 +88,10 @@ def test_source_annotations_and_dimensions_are_removed_while_fill_is_kept(
     assert doc.header["$INSUNITS"] == 4
     assert doc.header["$DIMDEC"] == 2
 
-    # 源图旧尺寸、旧文字和旧编号都不再写入原位文件；源文件本身不变
-    assert list(msp.query("DIMENSION")) == []
-    assert list(msp.query('*[layer=="DIMENSIONS"]')) == []
+    # 源图旧尺寸/旧文字不复制，但已识别零件会重新生成两个必要尺寸。
+    rebuilt_dimensions = list(msp.query('*[layer=="DIMENSIONS"]'))
+    assert len(rebuilt_dimensions) == 2
+    assert {entity.dxftype() for entity in rebuilt_dimensions} == {"DIMENSION"}
     assert list(msp.query("*[layer=='TEXT']")) == []
     assert list(msp.query("MTEXT")) == []
     assert all(
@@ -99,8 +100,8 @@ def test_source_annotations_and_dimensions_are_removed_while_fill_is_kept(
     )
     assert len(list(ezdxf.readfile(source_path).modelspace().query("DIMENSION"))) == 1
 
-    # 几何与填充仍保留
-    assert [e.dxftype() for e in msp.query('*[layer=="HATCH"]')] == ["HATCH"]
+    # 只保留识别结果，不复制源图的填充或辅助图形。
+    assert list(msp.query("HATCH")) == []
 
 
 def test_panel_is_relayered_and_colored_by_material(tmp_path):

@@ -78,10 +78,17 @@ from src.mcp_executor import RemoteToolExecutor
 from src.mcp_sessions import RemoteMCPSessionStore
 from src.recognition_contracts import FeedbackScope
 from src.nesting_contracts import (
+    CircularSawPolicy,
     ProcessPolicy,
     SheetSpec,
 )
+from src.nesting_config import (
+    NestingConfigurationError,
+    normalize_nesting_config,
+)
 from src.nesting_reviewer import find_reductions, load_nested_dxf
+from src.nesting_notes import build_nesting_notes
+from src.nesting_readback import sheets_payload_from_result, verify_nested_dxf
 from src.object_store import build_object_store
 from src.plugin_protocol import (
     MCP_PROTOCOL_VERSION,
@@ -89,6 +96,12 @@ from src.plugin_protocol import (
     tool_result,
 )
 from src.plugin_service import PluginJobService, StonebotProtocolError
+from src.rule_contracts import RuleBinding, RuleVersion
+from src.rule_registry import (
+    DEFAULT_RULE_REGISTRY,
+    RuleSetRegistry,
+    validate_rule_snapshot,
+)
 from src.session_store import (
     SqliteWorkflowSessionStore,
     WorkflowSessionStore,
@@ -124,9 +137,18 @@ JOB_PARAMETER_KEYS = {
     "oversize_height_mm",
     "kerf_mm",
     "rotation_degrees",
+    "free_rotation",
+    "usable_includes_oversize",
     "allow_shared_edge",
+    "circular_saw_enabled",
+    "circular_saw_diameter_mm",
+    "saw_plunge_extra_mm",
+    "saw_safety_margin_mm",
     "process",
     "profile",
+    "uniform_sheet_mode",
+    "target_sheet_count",
+    "cad_output_profile",
     "beam",
     "beam_width",
     "compress",
@@ -135,7 +157,6 @@ JOB_PARAMETER_KEYS = {
     "low_fill_threshold",
     "candidate_mode",
     "pairing",
-    "skip_unnumbered",
 }
 
 logger = logging.getLogger("stonebot.api")
@@ -168,11 +189,12 @@ def _build_sheet_spec(request: JobCreateRequest) -> SheetSpec:
         nominal_height_mm=request.height_mm,
         usable_width_mm=request.usable_width_mm or request.width_mm,
         usable_height_mm=request.usable_height_mm or request.height_mm,
-        thickness_mm=request.thickness_mm,
-        oversize_enabled=request.oversize_enabled,
-        oversize_mode=request.oversize_mode,
-        oversize_width_mm=request.oversize_width_mm,
-        oversize_height_mm=request.oversize_height_mm,
+        thickness_mm=request.thickness_mm or 20.0,
+        oversize_enabled=bool(request.oversize_enabled),
+        oversize_mode=request.oversize_mode or "total",
+        oversize_width_mm=float(request.oversize_width_mm or 0.0),
+        oversize_height_mm=float(request.oversize_height_mm or 0.0),
+        usable_includes_oversize=bool(request.usable_includes_oversize),
     )
 
 
@@ -181,20 +203,31 @@ def _build_process_policy(request: JobCreateRequest, profile) -> ProcessPolicy |
         return None
     if request.process == "bridge":
         return ProcessPolicy.bridge(
-            kerf_mm=request.kerf_mm,
+            kerf_mm=float(request.kerf_mm or 0.0),
             min_gap_mm=profile.min_gap,
             rotation_degrees=request.rotation_degrees,
             allow_shared_edge=request.allow_shared_edge,
+            circular_saw=(
+                CircularSawPolicy(
+                    diameter_mm=float(request.circular_saw_diameter_mm),
+                    plunge_extra_mm=float(request.saw_plunge_extra_mm or 2.0),
+                    safety_margin_mm=float(
+                        request.saw_safety_margin_mm or 0.0
+                    ),
+                )
+                if request.circular_saw_diameter_mm is not None
+                else None
+            ),
         )
     if request.process == "waterjet":
         return ProcessPolicy.waterjet(
             min_gap_mm=profile.min_gap,
-            kerf_mm=request.kerf_mm,
+            kerf_mm=float(request.kerf_mm or 0.0),
             allow_shared_edge=request.allow_shared_edge,
         )
     return ProcessPolicy.laser(
         min_gap_mm=profile.min_gap,
-        kerf_mm=request.kerf_mm,
+        kerf_mm=float(request.kerf_mm or 0.0),
         allow_shared_edge=request.allow_shared_edge,
     )
 
@@ -277,9 +310,15 @@ def _resolve_conversation_job(conversation, intent: dict[str, Any],
 class JobManager:
     """File-backed job registry that can reload AgentRuntime sessions."""
 
-    def __init__(self, root: str | Path) -> None:
+    def __init__(
+        self,
+        root: str | Path,
+        *,
+        rule_registry: RuleSetRegistry | None = None,
+    ) -> None:
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
+        self.rule_registry = rule_registry or DEFAULT_RULE_REGISTRY
         self.object_store = build_object_store(self.root / "object_store")
         if os.environ.get("STONEBOT_STATE_DB", "").strip().lower() == "unified":
             state_db = StateDatabase(self.root / "state.sqlite3")
@@ -339,22 +378,34 @@ class JobManager:
     ) -> AgentRuntime:
         unit = UnitSystem.IMPERIAL if request.unit == "imperial" else UnitSystem.METRIC
         profile = _build_profile(request)
-        return AgentRuntime(
+        rule_binding = (
+            RuleBinding.model_validate(request.rule_binding)
+            if request.rule_binding is not None
+            else None
+        )
+        rule_version = (
+            RuleVersion.model_validate(request.rule_snapshot)
+            if request.rule_snapshot is not None
+            else None
+        )
+        runtime = AgentRuntime(
             request.dxf_path,
             request.width_mm,
             request.height_mm,
-            request.thickness_mm,
+            float(request.thickness_mm or 20.0),
             unit,
             profile,
             provider_name=request.provider,
             sheet_spec=_build_sheet_spec(request),
             process_policy=_build_process_policy(request, profile),
+            rule_binding=rule_binding,
+            rule_version=rule_version,
             trials=request.trials,
             seed=request.seed,
             budget=request.budget,
             quick=request.quick,
             pairing=request.pairing,
-            skip_unnumbered=request.skip_unnumbered,
+            skip_unnumbered=bool(request.skip_unnumbered),
             beam=request.beam,
             beam_width=request.beam_width,
             compress=request.compress,
@@ -386,6 +437,13 @@ class JobManager:
             use_template=request.use_template,
             cold_start=request.cold_start,
         )
+        runtime.context.uniform_sheet_mode = request.uniform_sheet_mode
+        runtime.context.target_sheet_count = request.target_sheet_count
+        runtime.context.cad_output_profile = (
+            request.cad_output_profile or "r1_ac1027_utf8"
+        )
+        runtime.context.strict_numbering = rule_binding is not None
+        return runtime
 
     def _write_manifest(
         self,
@@ -421,6 +479,14 @@ class JobManager:
         if payload is None:
             raise JobStateError(f"job not found: {job_id}")
         request = JobCreateRequest(**payload["request"])
+        if request.rule_binding is not None or request.rule_snapshot is not None:
+            if request.rule_binding is None or request.rule_snapshot is None:
+                raise JobStateError("RULE_SNAPSHOT_INVALID")
+            binding = RuleBinding.model_validate(request.rule_binding)
+            try:
+                validate_rule_snapshot(binding, request.rule_snapshot)
+            except Exception as exc:
+                raise JobStateError(f"RULE_SNAPSHOT_INVALID: {exc}") from exc
         session_store = self._session_store_for(request)
         if not session_store.exists(job_id):
             raise JobStateError(f"job session missing: {job_id}")
@@ -813,6 +879,28 @@ class JobManager:
         *,
         run_in_background: bool = True,
     ) -> AgentRuntime:
+        if request.skip_unnumbered:
+            raise NestingConfigurationError(
+                "NUMBERING_DECISION_REQUIRED",
+                (
+                    "生产排板入口不再允许 skip_unnumbered=true；"
+                    "未知编号必须由用户确认归属后才能进入排板。"
+                ),
+            )
+        active_rule = self.rule_registry.active()
+        binding = self.rule_registry.bind(
+            active_rule.ruleset_id,
+            active_rule.version,
+        )
+        payload = request.model_dump(mode="json", exclude_none=True)
+        payload.pop("rule_binding", None)
+        payload.pop("rule_snapshot", None)
+        payload.update(normalize_nesting_config(payload, rule=active_rule))
+        payload["rule_binding"] = binding.model_dump(mode="json")
+        payload["rule_snapshot"] = self.rule_registry.snapshot_for(binding)[
+            "snapshot"
+        ]
+        request = JobCreateRequest.model_validate(payload)
         self.tenant_store.create_project(
             request.tenant_id,
             self._project_id(request),
@@ -985,7 +1073,62 @@ class JobManager:
         stem = nested_path.stem
         out_dxf = runtime.output_dir / f"{stem}_reviewed.dxf"
         out_report = runtime.output_dir / f"{stem}_reviewed.json"
-        write_nested_dxf(reduced, str(out_dxf), unit_system=result.unit)
+        active_revision = None
+        if runtime.context.active_revision_id:
+            active_revision = next(
+                (
+                    revision
+                    for revision in runtime.context.nesting_revisions
+                    if revision.revision_id
+                    == runtime.context.active_revision_id
+                ),
+                None,
+            )
+        feedback = (
+            active_revision.request.feedback
+            if active_revision is not None
+            else {}
+        )
+        notes_lines = build_nesting_notes(
+            reduced,
+            rule_version=runtime.context.rule_version,
+            rule_binding=runtime.context.rule_binding,
+            sheet_spec=runtime.context.sheet_spec,
+            process_policy=runtime.context.process_policy,
+            nesting_profile=runtime.context.nesting_profile,
+            active_revision_id=runtime.context.active_revision_id,
+            request_id=(
+                active_revision.request.request_id
+                if active_revision is not None
+                else None
+            ),
+            algorithm=(
+                active_revision.algorithm
+                if active_revision is not None
+                else "nesting-reviewer"
+            ),
+            seed=runtime.context.seed,
+            optimizer=feedback.get("optimizer"),
+            cad_output_profile=runtime.context.cad_output_profile,
+        )
+        write_nested_dxf(
+            reduced,
+            str(out_dxf),
+            unit_system=result.unit,
+            notes_lines=notes_lines,
+            cad_output_profile=runtime.context.cad_output_profile,
+        )
+        readback_errors = verify_nested_dxf(
+            out_dxf,
+            sheets_payload_from_result(reduced),
+            expected_notes=notes_lines,
+        )
+        if readback_errors:
+            out_dxf.unlink(missing_ok=True)
+            raise JobStateError(
+                "reviewed DXF read-back failed: "
+                + "; ".join(readback_errors[:3])
+            )
         report_payload = {
             "original_total_sheets": result.total_sheets,
             "reduced_total_sheets": reduced.total_sheets,
@@ -1809,53 +1952,67 @@ def respond_to_conversation(
             )
             if not dxf_path:
                 raise HTTPException(status_code=400, detail="dxf_path is required")
-            request = JobCreateRequest(
-                dxf_path=str(dxf_path),
-                tenant_id=tenant.tenant_id,
-                width_mm=float(intent["width_mm"]),
-                height_mm=float(intent["height_mm"]),
-                thickness_mm=float(intent.get("thickness_mm", 20.0)),
-                usable_width_mm=(
-                    float(intent["usable_width_mm"])
-                    if intent.get("usable_width_mm") is not None
-                    else None
+            request_payload: dict[str, Any] = {
+                "dxf_path": str(dxf_path),
+                "tenant_id": tenant.tenant_id,
+                "width_mm": float(intent["width_mm"]),
+                "height_mm": float(intent["height_mm"]),
+                "allow_shared_edge": bool(
+                    intent.get("allow_shared_edge", True)
                 ),
-                usable_height_mm=(
-                    float(intent["usable_height_mm"])
-                    if intent.get("usable_height_mm") is not None
-                    else None
+                "unit": intent.get("unit", "metric"),
+                "provider": intent.get("provider", "queue"),
+                "trials": int(intent.get("trials", 1)),
+                "seed": int(intent.get("seed", 0)),
+                "budget": float(intent.get("budget", 0.0)),
+                "quick": bool(intent.get("quick", True)),
+                "pairing": bool(intent.get("pairing", False)),
+                "beam": bool(intent.get("beam", True)),
+                "compress": bool(intent.get("compress", True)),
+                "rect_fast": bool(intent.get("rect_fast", True)),
+                "low_fill_rework": bool(
+                    intent.get("low_fill_rework", False)
                 ),
-                oversize_enabled=bool(intent.get("oversize_enabled", False)),
-                oversize_mode=intent.get("oversize_mode", "total"),
-                oversize_width_mm=float(intent.get("oversize_width_mm", 0.0)),
-                oversize_height_mm=float(intent.get("oversize_height_mm", 0.0)),
-                kerf_mm=float(intent.get("kerf_mm", 0.0)),
-                rotation_degrees=intent.get("rotation_degrees"),
-                allow_shared_edge=bool(intent.get("allow_shared_edge", True)),
-                unit=intent.get("unit", "metric"),
-                profile=intent.get("profile", "min_sheets"),
-                process=intent.get("process"),
-                provider=intent.get("provider", "queue"),
-                trials=int(intent.get("trials", 1)),
-                seed=int(intent.get("seed", 0)),
-                budget=float(intent.get("budget", 0.0)),
-                quick=bool(intent.get("quick", True)),
-                pairing=bool(intent.get("pairing", False)),
-                beam=bool(intent.get("beam", True)),
-                beam_width=(
-                    int(intent["beam_width"])
-                    if intent.get("beam_width") is not None
-                    else None
-                ),
-                compress=bool(intent.get("compress", True)),
-                rect_fast=bool(intent.get("rect_fast", True)),
-                low_fill_rework=bool(intent.get("low_fill_rework", False)),
-                low_fill_threshold=float(
+                "low_fill_threshold": float(
                     intent.get("low_fill_threshold", 0.6)
                 ),
-                candidate_mode=str(intent.get("candidate_mode", "bbox")),
-                skip_unnumbered=bool(intent.get("skip_unnumbered", True)),
-            )
+                "candidate_mode": str(intent.get("candidate_mode", "bbox")),
+                "skip_unnumbered": bool(
+                    intent.get("skip_unnumbered", False)
+                ),
+            }
+            if intent.get("profile") is not None:
+                request_payload["profile"] = intent["profile"]
+            for key in (
+                "thickness_mm",
+                "usable_width_mm",
+                "usable_height_mm",
+                "oversize_width_mm",
+                "oversize_height_mm",
+                "kerf_mm",
+                "circular_saw_diameter_mm",
+                "saw_plunge_extra_mm",
+                "saw_safety_margin_mm",
+                "target_sheet_count",
+            ):
+                if intent.get(key) is not None:
+                    request_payload[key] = intent[key]
+            for key in (
+                "oversize_enabled",
+                "oversize_mode",
+                "free_rotation",
+                "usable_includes_oversize",
+                "circular_saw_enabled",
+                "rotation_degrees",
+                "process",
+                "uniform_sheet_mode",
+                "cad_output_profile",
+            ):
+                if intent.get(key) is not None:
+                    request_payload[key] = intent[key]
+            if intent.get("beam_width") is not None:
+                request_payload["beam_width"] = intent["beam_width"]
+            request = JobCreateRequest(**request_payload)
             runtime = manager.create(request, run_in_background=True)
             conversation_store.set_job_id(
                 tenant.tenant_id,
@@ -2047,6 +2204,15 @@ def create_job(
     _ensure_tenant_match(tenant, request.tenant_id)
     try:
         runtime = manager.create(request)
+    except NestingConfigurationError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": exc.code,
+                "message": exc.message,
+                "details": exc.details,
+            },
+        ) from exc
     except (LLMError, TenantError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return JSONResponse(status_code=202, content=runtime.status())

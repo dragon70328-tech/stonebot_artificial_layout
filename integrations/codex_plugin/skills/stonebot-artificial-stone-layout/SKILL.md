@@ -12,18 +12,26 @@ or claim a successful result without checking the tool's structured response.
 
 ## Conversation flow
 
-1. Ask for the local DXF path if it is not already known.
-2. Call `stonebot_analyze_drawing`.
-3. Report the drawing profile, panel count, hole count, numbered count and
+1. Ask for the local DXF path if it is not already known. If the package is
+   license-gated and `stonebot_license_status` is not active, explain the
+   request/import flow and use `stonebot_import_license` only with the signed
+   vendor file.
+2. For a new drawing without a matching profile, call
+   `stonebot_propose_profile`, show its questions and evidence, and call
+   `stonebot_register_profile` with `confirmed=true` only after the user
+   explicitly approves the draft. The tool writes to the writable per-user
+   profile overlay; never edit repository profile files.
+3. Call `stonebot_analyze_drawing`.
+4. Report the drawing profile, panel count, hole count, numbered count and
    audit-issue severity totals.
-4. If the user reports wrong panels, holes, materials or numbers, call
+5. If the user reports wrong panels, holes, materials or numbers, call
    `stonebot_list_correction_targets`, map the user's description to stable
    target IDs, then call `stonebot_correct_drawing` with a structured
    `CorrectionPlan`. Prefer `stonebot_rename_panels` for simple numbering
    changes.
-5. Never invent target IDs. If an exact target is ambiguous, show candidates
+6. Never invent target IDs. If an exact target is ambiguous, show candidates
    and ask the user.
-6. A correction may return `profile_patches`. These are project-scoped
+7. A correction may return `profile_patches`. These are project-scoped
    candidates, not active rules. Explain the before/after values and evidence.
    Call `stonebot_review_profile_patch` before asking whether to activate it,
    and summarize current/historical replay results.
@@ -32,35 +40,44 @@ or claim a successful result without checking the tool's structured response.
    Use `stonebot_list_profile_overrides` to inspect active project overrides
    and `stonebot_rollback_profile_override` only when the user explicitly asks
    to roll back.
-7. Before nesting, collect:
+8. Unknown part numbers block the workflow. Ask the user to map them or
+   explicitly approve `auto_prefix`; never skip parts or silently auto-number.
+9. Before nesting, collect every R1 field explicitly:
    - nominal sheet width and height;
    - thickness;
    - process: bridge, waterjet or laser;
    - kerf for bridge;
-   - rotation/pattern constraints;
-   - oversize and usable-size policy when present;
+   - allowed rotation degrees and free-rotation boolean;
+   - oversize width/height and whether usable size includes oversize;
+   - explicit circular-saw-enabled boolean; if true, blade diameter, plunge
+     extra and safety margin are all required;
    - optimizer preferences such as quick mode, budget and pairing.
-8. Call `stonebot_configure_nesting`.
-9. Show the normalized parameters before asking for drawing confirmation.
-10. Call `stonebot_confirm_drawing` only after the user explicitly confirms the
+10. Call `stonebot_configure_nesting`.
+11. Show the normalized parameters before asking for drawing confirmation.
+12. Call `stonebot_confirm_drawing` only after the user explicitly confirms the
    recognized drawing and nesting parameters.
-11. Report board count, yield rate, elapsed time and validation errors from
+13. Report board count, yield rate, elapsed time and validation errors from
     the result. Do not claim that deliverable files have been saved yet.
-12. Call `stonebot_confirm_nesting` only after the user accepts the board count.
-13. When the user confirms final output, call
+14. Call `stonebot_confirm_nesting` only after the user accepts the board count.
+15. When the user confirms final output, call
     `stonebot_choose_output_directory` and wait for the user to select a folder
     with the native picker. If canceled, stop without finalizing. Then call
     `stonebot_finalize_job` with that exact `output_directory`.
-14. The default delivery is exactly two files: the in-place DXF and nested
+16. The default delivery is exactly two files: the in-place DXF and nested
     DXF. Do not generate a Word report unless the user explicitly requests
     one. For that request, choose a folder with purpose `word_report`, then
     call `stonebot_export_word_report`.
-15. After completion, an explicit artificial-stone pattern-effect request may
+17. After completion, an explicit artificial-stone pattern-effect request may
     call `stonebot_generate_textured_drawing`. Ask for a standard pattern
     manifest whose images exactly cover the usable sheet area and exclude the
     oversize allowance. Choose an empty folder with purpose `texture`, then
     pass that exact folder. Do not use this tool for natural-stone per-sheet
     imaging or defect avoidance.
+
+Workbook/list mode is separate from DXF drawing review: use
+`stonebot_nest_workbook` only when the user explicitly supplies an `.xlsx`
+workbook, its column-block config (or replay plan), and a chosen output
+directory. Never route workbook rows through the DXF audit gates.
 
 ## Safety and state rules
 

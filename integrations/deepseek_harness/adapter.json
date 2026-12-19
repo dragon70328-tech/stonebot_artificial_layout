@@ -1,6 +1,6 @@
 {
   "adapter_id": "deepseek-stonebot-artificial-stone-layout",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "harness": "deepseek",
   "transport": "mcp_stdio",
   "requested_tool_profile": "workflow",

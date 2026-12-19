@@ -31,6 +31,7 @@ import ezdxf
 from src.cli_audit import file_sha256
 from src.cli_paths import PROJECT_ROOT
 from src.drawing_audit import audit_drawing
+from src.profile_paths import user_profiles_dir
 from src.drawing_profile import (
     DrawingProfile,
     analyze_drawing,
@@ -703,7 +704,7 @@ def register_profile(
     root = (
         Path(profiles_root)
         if profiles_root
-        else PROJECT_ROOT / "drawing_profiles"
+        else user_profiles_dir()
     )
     profile_path = root / f"{profile.name}.json"
     case_path = root / "validated_cases" / f"{profile.name}.json"

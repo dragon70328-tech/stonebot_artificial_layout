@@ -73,7 +73,12 @@ def build_initial_plan(
         ToolCall("audit_drawing", {"path": dxf_path}),
         ToolCall(
             "assign_numbers",
-            {"path": dxf_path, "skip_unnumbered": skip_unnumbered},
+            {
+                "path": dxf_path,
+                "numbering_mode": (
+                    "auto_prefix" if skip_unnumbered else "original"
+                ),
+            },
         ),
         ToolCall("write_numbered_dxf", {"path": numbered_path}),
     ]
