@@ -26,12 +26,7 @@ from src.workflow import validate_mixed_nesting
 
 TIMESTAMP = "20261221_154435"
 OUTPUT_NAME = f"{TIMESTAMP}_东莞奥特莱斯1_水刀排板_有序互补配对R4"
-SOURCE_DELIVERY = (
-    ROOT
-    / "output"
-    / "20261220_141556_东莞奥特莱斯1_水刀排板_自适应最终"
-    / "交付"
-)
+REPLAY_SEED = ROOT / "output" / "replay_seeds" / "dongguan_outlets1"
 
 
 def _preview(result: NestingResult, path: Path) -> None:
@@ -158,7 +153,7 @@ def main() -> None:
     delivery_dir = output_dir / "交付"
     delivery_dir.mkdir(parents=True, exist_ok=True)
     nested_path = delivery_dir / "东莞奥特莱斯1_nested_3200x1600_有序互补配对.dxf"
-    original_numbered = SOURCE_DELIVERY / "东莞奥特莱斯1_numbered_原位.dxf"
+    original_numbered = REPLAY_SEED / "numbered_原位.dxf"
     delivery_numbered = delivery_dir / original_numbered.name
     if not delivery_numbered.exists():
         shutil.copy2(original_numbered, delivery_numbered)

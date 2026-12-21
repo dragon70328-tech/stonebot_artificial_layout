@@ -13,13 +13,8 @@ from shapely import affinity
 from shapely.geometry import Polygon
 
 ROOT = Path(__file__).resolve().parents[1]
-DXF = (
-    ROOT
-    / "output"
-    / "20261220_141556_东莞奥特莱斯1_水刀排板_自适应最终"
-    / "交付"
-    / "东莞奥特莱斯1_nested_3200x1600A.dxf"
-)
+REPLAY_SEED = ROOT / "output" / "replay_seeds" / "dongguan_outlets1"
+DXF = REPLAY_SEED / "nested_A.dxf"
 
 
 def poly(entity):

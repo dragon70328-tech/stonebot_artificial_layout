@@ -15,17 +15,25 @@
 
 ## 当前体积与清理原则
 
-精炼前 `_analysis/` 约有 4131 个文件、1.48 GB，其中绝大部分是本地实验产物。
-本次已将下面第一项约 1.15 GB 的纯生成输出移入归档区，目录收敛到约 3225 个文件、
-325.7 MB。主要大项包括：
+2026-12-21 的均衡清理已将 `_analysis/` 收敛到约 5 MB：保留 Git 跟踪的脚本、
+工作日志和结论文档，以及 `rea_youshi/FINDINGS.md` 与小型 `ident_*` / `members_*`
+摘要 JSON。`rea_youshi` 的二进制、反编译树和 strings dump 约 112 MB 已删除，
+可由安装的厂商软件和 `dump_evidence.ps1` 重建。
 
-- 已归档的 `_archive/analysis_outputs/fremont_texture_3400x1400_trial/`：约 1.15 GB，
-  属于可重新生成的纹理工序试验输出（保留本地文件，已从 `_analysis/` 移出）；
-- `rea_youshi/`：约 93 MB，其中大部分是可由 `dump_evidence.ps1` 重建的反编译原始数据；
-- 若干历史排板 `.dxf` / `.json` / `.xlsx` / `.pkl` 候选结果。
+`_archive/analysis_outputs/fremont_texture_3400x1400_trial/` 原有约 1.15 GB、
+907 个文件（708 张逐件纹理、194 张整板预览、3 份纹理 DXF、manifest 和日志）。
+清理后本地只保留 `texture_manifest.json` 与 `plot.log`；3 份纹理 DXF 已移至
+工作区外备份，PNG 可依据源图案、排板输入和 manifest 重新生成。
 
-`_archive/` 本身已被 `.gitignore` 忽略，适合存放保留但不参与 Git 和日常检索的大体积
-实验输出；需要重新分析时再按需移回或在脚本中显式引用。
+本次客户派生实验产物的备份位于：
+
+```text
+C:\Users\drago\stonebot_artificial_layout_backup\2026-12-21
+```
+
+备份根目录的 `cleanup_manifest.json` 记录每个备份路径、文件清单、字节数和
+SHA-256。`output/replay_seeds/` 保留东莞奥特莱斯1与 Fremont 纹理试跑所需的
+小型复现锚点；它们属于本地运行数据，不进入 Git。
 
 ## Git 跟踪边界
 
@@ -35,10 +43,9 @@
 - `*.py` 实验/诊断脚本；
 - 少量调查辅助脚本（`.ps1` / `.cmd`）。
 
-PKL、PNG、XLSX、DXF、SVG、批量 JSON 结果等生成型文件已从 Git 索引移除
-（`git rm --cached`），本地文件仍保留在工作区，并按 `.gitignore` 规则不再重新入库。
-如果某份证据确实需要长期版本化，应先把结论提炼成 Markdown 或经过筛选的小型 JSON，
-再显式加入 Git。
+PKL、PNG、XLSX、DXF、SVG、批量 JSON 结果等生成型文件不进入 Git；本次清理
+只保留明确引用的复现锚点，其余客户派生输出已备份到工作区外。如果某份证据确实
+需要长期版本化，应先把结论提炼成 Markdown 或经过筛选的小型 JSON，再显式加入 Git。
 
 清理时遵循：
 

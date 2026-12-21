@@ -6,9 +6,16 @@ import json
 import os
 from pathlib import Path
 
+import pytest
+
+import scripts.clean_output_artifacts as cleanup
 from scripts.clean_output_artifacts import (
+    CleanupError,
     apply_cleanup_plan,
     build_cleanup_plan,
+    build_policy_cleanup_plan,
+    execute_cleanup_plan,
+    main,
 )
 
 
@@ -114,3 +121,211 @@ def test_apply_cleanup_removes_planned_paths_only(tmp_path):
     assert not old.exists()
     assert new.is_dir()
     assert (new / "demo_numbered_原位.dxf").is_file()
+
+
+def _policy_root(tmp_path: Path) -> Path:
+    root = tmp_path / "workspace"
+    root.mkdir()
+    return root
+
+
+def test_policy_cleanup_backs_up_hashes_and_then_deletes(tmp_path):
+    root = _policy_root(tmp_path)
+    backup_root = tmp_path / "backup"
+    _write(root / "output" / "keep.txt", "keep")
+    _write(root / "output" / "remove.log", "log")
+    _write(root / "_analysis" / "customer" / "old.dxf", "dxf-bytes")
+    _write(root / "_analysis" / "customer" / "old2.dxf", "second")
+    policy = {
+        "schema_version": "1.0.0",
+        "delete": ["output/remove.log"],
+        "backup_then_delete": ["_analysis/customer"],
+        "keep": ["output/keep.txt"],
+    }
+    plan = build_policy_cleanup_plan(
+        root,
+        policy,
+        backup_root=backup_root,
+    )
+    by_path = {item.path: item for item in plan.items}
+
+    assert by_path["output/remove.log"].action == "delete"
+    assert by_path["_analysis/customer"].action == "backup_then_delete"
+    assert by_path["_analysis/customer"].destination == str(
+        backup_root / "_analysis" / "customer"
+    )
+
+    payload = execute_cleanup_plan(plan, backup_root=backup_root)
+
+    assert not (root / "output" / "remove.log").exists()
+    assert not (root / "_analysis" / "customer").exists()
+    assert (root / "output" / "keep.txt").read_text(encoding="utf-8") == "keep"
+    backed_up = backup_root / "_analysis" / "customer" / "old.dxf"
+    assert backed_up.read_text(encoding="utf-8") == "dxf-bytes"
+    manifest = json.loads(
+        (backup_root / "cleanup_manifest.json").read_text(encoding="utf-8")
+    )
+    assert manifest["status"] == "completed"
+    assert manifest["backup_files"][0]["destination"] == (
+        "_analysis/customer"
+    )
+    file_record = manifest["backup_files"][0]["file_manifest"][0]
+    assert file_record["path"] == "old.dxf"
+    assert file_record["bytes"] == len(b"dxf-bytes")
+    assert len(file_record["sha256"]) == 64
+    assert payload["summary"]["deleted"] is True
+    assert payload["summary"]["backup_verified_paths"] == 1
+    assert payload["summary"]["backup_verified_files"] == 2
+
+    second_plan = build_policy_cleanup_plan(
+        root,
+        policy,
+        backup_root=backup_root,
+    )
+    assert second_plan.items == []
+
+
+def test_policy_cleanup_copy_failure_aborts_before_any_delete(
+    tmp_path,
+    monkeypatch,
+):
+    root = _policy_root(tmp_path)
+    backup_root = tmp_path / "backup"
+    manifest_path = tmp_path / "failure_manifest.json"
+    _write(root / "output" / "direct.log", "keep-until-backup-passes")
+    _write(root / "_analysis" / "customer.dxf", "original")
+    policy = {
+        "delete": ["output/direct.log"],
+        "backup_then_delete": ["_analysis/customer.dxf"],
+    }
+    plan = build_policy_cleanup_plan(
+        root,
+        policy,
+        backup_root=backup_root,
+    )
+
+    def corrupt_copy(source, destination):
+        destination = Path(destination)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(b"corrupted")
+        return destination
+
+    monkeypatch.setattr(cleanup.shutil, "copy2", corrupt_copy)
+
+    with pytest.raises(CleanupError, match="backup verification failed"):
+        execute_cleanup_plan(
+            plan,
+            backup_root=backup_root,
+            manifest_path=manifest_path,
+        )
+
+    assert (root / "output" / "direct.log").is_file()
+    assert (root / "_analysis" / "customer.dxf").read_text(
+        encoding="utf-8"
+    ) == "original"
+    failed = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert failed["applied"] is False
+    assert failed["error"]
+
+
+def test_policy_cleanup_rejects_escape_and_keep_overlap(tmp_path):
+    root = _policy_root(tmp_path)
+    _write(root / "output" / "protected" / "keep.dxf", "keep")
+
+    with pytest.raises(CleanupError, match="inside project root"):
+        build_policy_cleanup_plan(
+            root,
+            {"delete": ["../outside"]},
+        )
+    with pytest.raises(CleanupError, match="overlaps keep rule"):
+        build_policy_cleanup_plan(
+            root,
+            {
+                "delete": ["output/protected"],
+                "keep": ["output/protected/keep.dxf"],
+            },
+        )
+
+
+def test_policy_cleanup_duplicate_jobs_respects_explicit_keep(tmp_path):
+    root = _policy_root(tmp_path)
+    backup_root = tmp_path / "backup"
+    jobs = root / "output" / "dsh_eval_data" / "jobs"
+    old = jobs / "old"
+    new = jobs / "new"
+    unique = jobs / "unique"
+    manifest = json.dumps({"dxf_path": "C:/input/shared.dxf"})
+    _write(old / "manifest.json", manifest)
+    _write(new / "manifest.json", manifest)
+    _write(unique / "manifest.json", json.dumps({"dxf_path": "C:/unique.dxf"}))
+    os.utime(old, (1_700_000_000, 1_700_000_000))
+    os.utime(new, (1_700_000_100, 1_700_000_100))
+    policy = {
+        "duplicate_job_roots": ["output/dsh_eval_data/jobs"],
+        "keep": [
+            "output/dsh_eval_data/jobs/old",
+            "output/dsh_eval_data/jobs/unique",
+        ],
+    }
+
+    plan = build_policy_cleanup_plan(
+        root,
+        policy,
+        backup_root=backup_root,
+    )
+
+    assert [item.path for item in plan.items] == [
+        "output/dsh_eval_data/jobs/new"
+    ]
+    assert plan.items[0].action == "backup_then_delete"
+    assert (old / "manifest.json").is_file()
+    assert (new / "manifest.json").is_file()
+
+
+def test_policy_cleanup_rejects_nonempty_backup_root(tmp_path):
+    root = _policy_root(tmp_path)
+    backup_root = tmp_path / "backup"
+    _write(root / "_analysis" / "customer.dxf", "customer")
+    _write(backup_root / "existing.txt", "do not mix")
+    plan = build_policy_cleanup_plan(
+        root,
+        {"backup_then_delete": ["_analysis/customer.dxf"]},
+        backup_root=backup_root,
+    )
+
+    with pytest.raises(CleanupError, match="absent or empty"):
+        execute_cleanup_plan(plan, backup_root=backup_root)
+
+    assert (root / "_analysis" / "customer.dxf").is_file()
+    assert sorted(path.name for path in backup_root.iterdir()) == [
+        "existing.txt"
+    ]
+
+
+def test_policy_cli_dry_run_has_no_side_effects(tmp_path, capsys):
+    root = _policy_root(tmp_path)
+    backup_root = tmp_path / "backup"
+    _write(root / "_analysis" / "customer.dxf", "customer")
+    policy_path = tmp_path / "policy.json"
+    policy_path.write_text(
+        json.dumps({"backup_then_delete": ["_analysis/customer.dxf"]}),
+        encoding="utf-8",
+    )
+
+    exit_code = main(
+        [
+            "--project-root",
+            str(root),
+            "--policy",
+            str(policy_path),
+            "--backup-root",
+            str(backup_root),
+        ]
+    )
+
+    assert exit_code == 0
+    assert (root / "_analysis" / "customer.dxf").is_file()
+    assert not backup_root.exists()
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["applied"] is False
+    assert payload["delete"][0]["action"] == "backup_then_delete"

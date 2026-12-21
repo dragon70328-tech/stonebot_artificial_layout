@@ -19,26 +19,9 @@ from src.dxf_writer import write_nested_dxf
 from src.models import NestingResult, Part, Sheet
 from src.workflow import validate_mixed_nesting
 
-BASELINE_JOB = (
-    ROOT
-    / "output"
-    / "20261220_130745_东莞奥特莱斯1_水刀排板"
-)
-BASELINE_REVISION = (
-    BASELINE_JOB
-    / "runtime"
-    / "jobs"
-    / "stonebot-6d77d075cac543b58bc294c0d1f38da5"
-    / "run"
-    / "artifacts"
-    / "lineage"
-    / "dongguan_outlets1_waterjet_3200x1600_v2"
-    / "postprocess_confirmed"
-    / "nr-e6159f7aea64fbda"
-    / "artifacts"
-    / "nesting_revision_nr-e6159f7aea64fbda.bc0e12c29d60.json"
-)
-BLOCK_LAYOUT = ROOT / "_analysis" / "04b_block_layout.json"
+REPLAY_SEED = ROOT / "output" / "replay_seeds" / "dongguan_outlets1"
+BASELINE_REVISION = REPLAY_SEED / "baseline_nesting_revision.json"
+BLOCK_LAYOUT = REPLAY_SEED / "04b_block_layout.json"
 
 
 def _part_from_payload(payload: dict) -> Part:
@@ -214,9 +197,8 @@ def main() -> None:
     delivery_dir = output_dir / "交付"
     delivery_dir.mkdir(parents=True, exist_ok=True)
     nested_path = delivery_dir / "东莞奥特莱斯1_nested_3200x1600_块化.dxf"
-    source_delivery = BASELINE_JOB / "交付"
-    original_numbered = source_delivery / "东莞奥特莱斯1_numbered_原位.dxf"
-    delivery_numbered = delivery_dir / original_numbered.name
+    original_numbered = REPLAY_SEED / "numbered_原位.dxf"
+    delivery_numbered = delivery_dir / "东莞奥特莱斯1_numbered_原位.dxf"
     if not delivery_numbered.exists():
         shutil.copy2(original_numbered, delivery_numbered)
 

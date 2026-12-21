@@ -26,21 +26,8 @@ if str(ROOT) not in sys.path:
 
 from src.models import NestingResult, Part, Sheet
 
-CONFIRMED = (
-    ROOT
-    / "output"
-    / "20261220_130745_东莞奥特莱斯1_水刀排板"
-    / "runtime"
-    / "jobs"
-    / "stonebot-6d77d075cac543b58bc294c0d1f38da5"
-    / "run"
-    / "artifacts"
-    / "dongguan_outlets1_waterjet_3200x1600_v2"
-    / "numbering_confirmed"
-    / "r1"
-    / "artifacts"
-    / "cd-444f555d1717b0c8.c671f53058e1.json"
-)
+REPLAY_SEED = ROOT / "output" / "replay_seeds" / "dongguan_outlets1"
+CONFIRMED = REPLAY_SEED / "confirmed_drawing.json"
 EPS = 1e-4
 
 

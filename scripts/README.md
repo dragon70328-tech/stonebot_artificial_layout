@@ -44,7 +44,7 @@
 | 验证与基准 | `check_parallel.py` | 检查本机排板多进程可用性 |
 | 验证与基准 | `check_llm.py` | 检查 LLM 环境配置是否可用 |
 | 验证与基准 | `profile_nesting_hotspots.py` | 合成数据诊断排板与后处理热点 |
-| 验证与基准 | `clean_output_artifacts.py` | 清理 `output/` 历史过程产物，保留各项目最新交付 |
+| 验证与基准 | `clean_output_artifacts.py` | 按策略清理历史产物；支持 dry-run、重复任务识别、外部备份和 SHA-256 manifest |
 | 验证与基准 | `reproduce_qide_sitea_nesting.py` | 按固化板型方案复现启德医院SiteA排板DXF并校验哈希 |
 | 画像与识别学习 | `activate_recognition_model.py` | 激活或回滚识别模型版本 |
 | 画像与识别学习 | `backfill_validated_cases.py` | 回填历史已确认案例和哈希元数据 |
@@ -76,3 +76,28 @@
 - 涉及生产写入的脚本必须显式接收输出路径，不能默认覆盖用户目录。
 - 修改脚本后至少运行 `python -X utf8 -m pytest -q tests/test_scripts_hygiene.py`
   以及受影响的单元测试。
+
+## 工作区清理策略
+
+`clean_output_artifacts.py` 默认保持旧的保守模式，只扫描 `output/` 并保留
+各项目最新交付。需要显式整理归档、分析产物或客户文件时，使用
+`--policy` 指定项目相对路径策略；策略支持 `delete`、
+`backup_then_delete`、`keep` 和 `duplicate_job_roots`。
+
+```powershell
+# 只读预览；不会创建备份目录或删除文件
+.\.venv\Scripts\python.exe -X utf8 scripts\clean_output_artifacts.py `
+  --policy configs\workspace_cleanup_2026-12-21.json `
+  --backup-root "D:\StoneBotBackup\2026-12-21"
+
+# 核对计划后执行：先复制并逐文件校验 SHA-256，全部成功才删除源路径
+.\.venv\Scripts\python.exe -X utf8 scripts\clean_output_artifacts.py `
+  --policy configs\workspace_cleanup_2026-12-21.json `
+  --backup-root "D:\StoneBotBackup\2026-12-21" `
+  --manifest output\cleanup_apply_manifest_2026-12-21.json --apply
+```
+
+`backup_root` 必须是工作区外的空目录；非空目录、路径越界、`keep` 冲突、
+符号链接或不一致哈希都会失败关闭。清单中记录动作、来源、目标、文件大小、
+逐文件 SHA-256、保留路径和总回收量。`output/replay_seeds/` 等忽略锚点
+不会进入 Git，但在清理后继续支撑 `_analysis/` 中的复现脚本。
