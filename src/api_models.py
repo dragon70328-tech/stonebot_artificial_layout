@@ -57,7 +57,12 @@ class JobCreateRequest(BaseModel):
     rect_fast: bool = True
     low_fill_rework: bool = False
     low_fill_threshold: float = Field(default=0.6, gt=0, le=1)
-    candidate_mode: Literal["bbox", "nfp_lite"] = "bbox"
+    ordered_pairing_parameters: dict[str, Any] | None = None
+    candidate_mode: Literal[
+        "bbox",
+        "nfp_lite",
+        "contact_blocks",
+    ] = "bbox"
     # 生产入口保留该字段仅用于识别旧客户端；新任务传 true 会被明确拒绝。
     skip_unnumbered: bool = False
     project_id: str | None = None
@@ -91,12 +96,47 @@ class JobCreateRequest(BaseModel):
             and self.process not in {"waterjet", "laser"}
         ):
             raise ValueError(
-                "candidate_mode=nfp_lite requires process=waterjet or laser"
+                f"candidate_mode={self.candidate_mode} "
+                "requires process=waterjet or laser"
+            )
+        if self.candidate_mode == "contact_blocks" and self.pairing:
+            raise ValueError(
+                "candidate_mode=contact_blocks cannot be combined with pairing"
+            )
+        if (
+            self.candidate_mode == "contact_blocks"
+            and self.low_fill_rework
+        ):
+            raise ValueError(
+                "candidate_mode=contact_blocks cannot be combined with "
+                "low_fill_rework"
             )
         if self.low_fill_rework and self.pairing:
             raise ValueError(
                 "low_fill_rework cannot be combined with pairing"
             )
+        if self.ordered_pairing_parameters is not None:
+            if not self.pairing:
+                raise ValueError(
+                    "ordered_pairing_parameters requires pairing=true"
+                )
+            if self.process not in {"waterjet", "laser"}:
+                raise ValueError(
+                    "ordered_pairing_parameters requires process="
+                    "waterjet or process=laser"
+                )
+            from src.ordered_pair_nesting import (
+                resolve_ordered_pairing_parameters,
+            )
+
+            try:
+                resolve_ordered_pairing_parameters(
+                    self.ordered_pairing_parameters
+                )
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"invalid ordered_pairing_parameters: {exc}"
+                ) from exc
         return self
 
 
@@ -105,6 +145,7 @@ class ConfirmationRequest(BaseModel):
     feedback_scope: FeedbackScope = FeedbackScope.PROJECT
     output_directory: str | None = None
     overwrite: bool = False
+    include_material_summary: bool = False
 
 
 class ReviewRequest(BaseModel):

@@ -2,7 +2,7 @@
   "schema_version": "0.1.0",
   "ruleset_id": "stonebot-core",
   "version": "r1",
-  "status": "active",
+  "status": "retired",
   "scope": "system",
   "title": "StoneBot R1 核心规则基线",
   "description": "固化 2026-12-17 确认的原位 DXF、默认交付、排板参数、编号、CAD、优化优先级、固定板数均匀模式与规则治理口径。",

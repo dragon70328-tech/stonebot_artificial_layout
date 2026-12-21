@@ -10,6 +10,9 @@ import pytest
 from shapely.geometry import Polygon
 
 from src.agent_contract import agent_contract
+from src.ai_planning import ToolCall
+from src import acis_regions
+from src.ordered_pair_nesting import OrderedPairingParameters
 from src.constraints import PROFILE_QUICK
 from src.contracts import ConfirmedDrawing, RecognizedPanel
 from src.job_context import JobContext
@@ -28,6 +31,10 @@ from src.rule_registry import (
     validate_rule_snapshot,
 )
 from src.plugin_service import PluginJobService, StonebotProtocolError
+from src.nesting_config import (
+    NestingConfigurationError,
+    normalize_nesting_config,
+)
 from src.tool_handlers import build_tool_handlers
 from src.units import UnitSystem
 
@@ -49,7 +56,7 @@ def _confirmed() -> ConfirmedDrawing:
 
 def _rule_payload() -> dict:
     return json.loads(
-        (DEFAULT_RULES_DIR / "r1.json").read_text(encoding="utf-8")
+        (DEFAULT_RULES_DIR / "r4.json").read_text(encoding="utf-8")
     )
 
 
@@ -68,29 +75,61 @@ def _make_dxf(path: Path) -> None:
     doc.saveas(path)
 
 
-def test_r1_is_active_and_content_digest_is_pinned():
+def _waterjet_config(job_id: str | None = None, **overrides) -> dict:
+    config = {
+        "width_mm": 1200,
+        "height_mm": 800,
+        "thickness_mm": 20,
+        "process": "waterjet",
+        "kerf_mm": 0,
+        "rotation_degrees": [0, 90, 180, 270],
+        "free_rotation": True,
+        "oversize_width_mm": 0,
+        "oversize_height_mm": 0,
+        "usable_includes_oversize": False,
+        "profile": "waterjet",
+        "quick": True,
+        "pairing": True,
+    }
+    if job_id is not None:
+        config["job_id"] = job_id
+    config.update(overrides)
+    return config
+
+
+def test_r4_is_active_and_content_digest_is_pinned():
     rule = DEFAULT_RULE_REGISTRY.active()
 
     assert rule.ruleset_id == "stonebot-core"
-    assert rule.version == "r1"
+    assert rule.version == "r4"
     assert rule.status == RuleStatus.ACTIVE.value
     assert rule.content_digest() == (
-        "4eddf1eda89bac85b7c4fb7923e8b28bade3d0dabf7da769df65b6ef16b142e9"
+        "9cd06d5b433a15dfc9297ca6e201f9dae88a22854beb2e2d2aa5bcd234485d59"
     )
     assert DEFAULT_RULE_BINDING == RuleBinding(
         ruleset_id="stonebot-core",
-        version="r1",
+        version="r4",
         content_digest=rule.content_digest(),
     )
     assert DEFAULT_RULE_REGISTRY.resolve(DEFAULT_RULE_BINDING) == rule
 
 
-def test_r1_encodes_confirmed_business_decisions():
+def test_r4_encodes_confirmed_business_decisions():
     rule = DEFAULT_RULE_REGISTRY.active()
 
     assert rule.numbered_dxf.output_mode == "clean_recognized_redraw"
     assert rule.numbered_dxf.preserve_part_coordinates is True
-    assert rule.numbered_dxf.regenerate_part_dimensions is True
+    assert rule.numbered_dxf.regenerate_part_dimensions is False
+    assert rule.numbered_dxf.retained_content == [
+        "recognized_geometry",
+        "user_confirmed_codes",
+    ]
+    assert set(rule.numbered_dxf.optional_content) == {
+        "notes",
+        "dimensions",
+        "materials_and_thickness",
+        "closure_checks",
+    }
     assert "unrecognized_geometry" in rule.numbered_dxf.excluded_content
     assert rule.numbered_dxf.review_only_not_for_production is True
 
@@ -127,8 +166,59 @@ def test_r1_encodes_confirmed_business_decisions():
     assert rule.numbering.authority == "user"
     assert rule.numbering.unmatched_behavior == "ask_and_block"
     assert rule.numbering.auto_number_without_instruction is False
+    assert rule.numbering.explicit_choice_before_numbered_dxf is True
+    assert rule.numbering.original_codes_behavior == "ask_user"
     assert rule.cad_output.dxf_version == "AC1027"
     assert rule.cad_output.encoding == "utf-8"
+    fidelity = rule.source_geometry_fidelity.acis_region_curves
+    assert fidelity.enabled_when_profile_configures_region_layers is True
+    assert fidelity.require_one_to_one_region_part_match is True
+    assert fidelity.compare_before_drawing is True
+    assert fidelity.compare_after_drawing is True
+    assert fidelity.forbid_straight_chord_substitution is True
+    assert fidelity.require_true_arc_entities is True
+    assert fidelity.quantity_or_closure_only_pass_allowed is False
+    assert fidelity.max_boundary_deviation_mm == 0.2
+    assert fidelity.max_relative_area_error == 0.001
+    assert fidelity.on_failure == "fail_closed_block_output"
+    assert fidelity.max_boundary_deviation_mm == (
+        acis_regions.ACIS_MAX_BOUNDARY_DEVIATION_MM
+    )
+    assert fidelity.max_relative_area_error == (
+        acis_regions.ACIS_MAX_RELATIVE_AREA_DIFF
+    )
+    assert fidelity.max_arc_center_error_mm == (
+        acis_regions.ACIS_MAX_ARC_CENTER_DIFF_MM
+    )
+    assert fidelity.max_arc_radius_error_mm == (
+        acis_regions.ACIS_MAX_ARC_RADIUS_DIFF_MM
+    )
+    assert fidelity.max_arc_angle_error_deg == (
+        acis_regions.ACIS_MAX_ARC_ANGLE_DIFF_DEG
+    )
+    module = rule.module_nesting_policy
+    assert module.policy_id == "orderly_complementary_pairing_v1"
+    assert module.homogeneous_pairs_first is True
+    assert module.protect_complete_homogeneous_pairs is True
+    assert module.complementary_candidate_scope == (
+        "non_repeated_and_odd_leftovers_only"
+    )
+    assert module.parameters.configurable is True
+    assert module.parameters.record_effective_values is True
+    assert module.parameters.small_area_ratio == 0.3
+    assert module.parameters.complementary_min_fill == 0.82
+    assert module.parameters.complementary_edge_match_tolerance_mm == 3.0
+    defaults = OrderedPairingParameters().as_dict()
+    for name in defaults:
+        assert defaults[name] == getattr(module.parameters, name)
+    annotation = rule.sheet_annotation_policy
+    assert annotation.layer == "SHEET_BORDER"
+    assert annotation.label_format == "{material_code}-{material_sequence:02d}"
+    assert annotation.sequence_scope == "per_material"
+    text_policy = rule.text_rendering_policy
+    assert text_policy.chinese_font_file == "simhei.ttf"
+    assert text_policy.chinese_font_family == "SimHei"
+    assert text_policy.require_extended_font_data is True
 
     bridge = rule.strategy_policy_for("bridge")
     assert bridge.policy_id == "V1"
@@ -189,7 +279,7 @@ def test_rule_registry_requires_one_active_version_per_ruleset():
     registry = RuleSetRegistry()
     payload = _rule_payload()
     registry.register(payload)
-    registry.register({**payload, "version": "r2"})
+    registry.register({**payload, "version": "r5"})
 
     with pytest.raises(RuleStatusConflictError):
         registry.active()
@@ -200,8 +290,10 @@ def test_agent_contract_exposes_the_same_active_rule_source():
     active_rules = contract["active_rules"]
 
     assert active_rules["ruleset_id"] == "stonebot-core"
-    assert active_rules["version"] == "r1"
-    assert active_rules["title"] == "StoneBot R1 核心规则基线"
+    assert active_rules["version"] == "r4"
+    assert active_rules["title"] == (
+        "StoneBot R4 有序互补排板、大板材料标识与中文输出规则"
+    )
     assert active_rules["delivery"]["default_artifacts"] == [
         "numbered_dxf",
         "nested_dxf",
@@ -296,7 +388,7 @@ def test_plugin_manifest_pins_rule_snapshot_and_remains_readable(
         manifest["rules"]["snapshot"],
     )
     assert binding == DEFAULT_RULE_BINDING
-    assert snapshot.version == "r1"
+    assert snapshot.version == "r4"
     runtime, _manifest = service._runtime_and_manifest(job_id)
     assert runtime.context.rule_binding == DEFAULT_RULE_BINDING
     assert runtime.context.rule_version == snapshot
@@ -312,14 +404,14 @@ def test_plugin_manifest_pins_rule_snapshot_and_remains_readable(
 
 
 def test_plugin_service_can_bind_an_explicit_registry_version(tmp_path):
-    dxf_path = tmp_path / "rule_r2.dxf"
+    dxf_path = tmp_path / "rule_r3.dxf"
     _make_dxf(dxf_path)
     registry = RuleSetRegistry()
-    r2 = registry.register(
+    explicit_rule = registry.register(
         {
             **_rule_payload(),
-            "version": "r2",
-            "title": "StoneBot R2 测试规则",
+            "version": "r3",
+            "title": "StoneBot R3 测试规则",
         }
     )
     service = PluginJobService(
@@ -334,10 +426,10 @@ def test_plugin_service_can_bind_an_explicit_registry_version(tmp_path):
         }
     )
 
-    assert analyzed["rule_binding"]["version"] == "r2"
-    assert analyzed["rule_binding"]["content_digest"] == r2.content_digest()
+    assert analyzed["rule_binding"]["version"] == "r3"
+    assert analyzed["rule_binding"]["content_digest"] == explicit_rule.content_digest()
     runtime, _manifest = service._runtime_and_manifest(analyzed["job_id"])
-    assert runtime.context.rule_version == r2
+    assert runtime.context.rule_version == explicit_rule
 
 
 def test_corrupted_manifest_rule_snapshot_fails_closed(tmp_path):
@@ -404,3 +496,184 @@ def test_legacy_manifest_without_rule_snapshot_keeps_legacy_normalizer(
 
     assert configured["nesting_configured"] is True
     assert runtime.context.rule_binding is None
+
+
+def test_normalizer_resolves_r4_ordered_pairing_parameters_from_rule():
+    rule = DEFAULT_RULE_REGISTRY.active()
+    expected = {
+        name: getattr(rule.module_nesting_policy.parameters, name)
+        for name in OrderedPairingParameters().as_dict()
+    }
+    normalized = normalize_nesting_config(
+        _waterjet_config(
+            ordered_pairing_parameters={
+                "small_area_ratio": 0.36,
+            }
+        ),
+        rule=rule,
+    )
+    assert normalized["ordered_pairing_parameters"] == {
+        **expected,
+        "small_area_ratio": 0.36,
+    }
+
+    defaults_only = normalize_nesting_config(
+        _waterjet_config(),
+        rule=rule,
+    )
+    assert defaults_only["ordered_pairing_parameters"] == expected
+
+    with pytest.raises(NestingConfigurationError) as exc:
+        normalize_nesting_config(
+            _waterjet_config(
+                pairing=False,
+                ordered_pairing_parameters={"small_area_ratio": 0.36},
+            ),
+            rule=rule,
+        )
+    assert exc.value.code == "ORDERED_PAIRING_REQUIRES_PAIRING"
+
+    with pytest.raises(NestingConfigurationError) as exc:
+        normalize_nesting_config(
+            _waterjet_config(ordered_pairing_parameters={"unknown": 1}),
+            rule=rule,
+        )
+    assert exc.value.code == "INVALID_ORDERED_PAIRING_PARAMETERS"
+
+
+def test_plugin_ordered_pairing_parameters_persist_and_survive_restart(
+    tmp_path,
+):
+    dxf_path = tmp_path / "pairing_params.dxf"
+    _make_dxf(dxf_path)
+    data_root = tmp_path / "data"
+    service = PluginJobService(data_root)
+    analyzed = service.analyze_drawing(
+        {"dxf_path": str(dxf_path), "cold_start": True}
+    )
+    job_id = analyzed["job_id"]
+    rule = DEFAULT_RULE_REGISTRY.active()
+    expected = {
+        name: getattr(rule.module_nesting_policy.parameters, name)
+        for name in OrderedPairingParameters().as_dict()
+    }
+    expected["small_area_ratio"] = 0.38
+    expected["complementary_min_fill"] = 0.9
+
+    with pytest.raises(StonebotProtocolError) as exc:
+        service.configure_nesting(
+            _waterjet_config(
+                job_id,
+                pairing=False,
+                ordered_pairing_parameters={"small_area_ratio": 0.38},
+            )
+        )
+    assert exc.value.code == "ORDERED_PAIRING_REQUIRES_PAIRING"
+
+    with pytest.raises(StonebotProtocolError) as exc:
+        service.configure_nesting(
+            _waterjet_config(
+                job_id,
+                ordered_pairing_parameters={"not_a_parameter": 1.0},
+            )
+        )
+    assert exc.value.code == "INVALID_ORDERED_PAIRING_PARAMETERS"
+
+    configured = service.configure_nesting(
+        _waterjet_config(
+            job_id,
+            ordered_pairing_parameters={
+                "small_area_ratio": 0.38,
+                "complementary_min_fill": 0.9,
+            },
+        )
+    )
+
+    runtime, manifest = service._runtime_and_manifest(job_id)
+    assert configured["summary"]["ordered_pairing_parameters"] == expected
+    assert manifest["nesting"]["ordered_pairing_parameters"] == expected
+    assert runtime.context.ordered_pairing_parameters == expected
+
+    reloaded = PluginJobService(data_root)
+    restored, restored_manifest = reloaded._runtime_and_manifest(job_id)
+    assert restored.context.ordered_pairing_parameters == expected
+    assert (
+        restored_manifest["nesting"]["ordered_pairing_parameters"]
+        == expected
+    )
+
+
+def test_ordered_pairing_parameters_reach_engine_revision_and_report(
+    tmp_path,
+):
+    dxf_path = tmp_path / "pairing_e2e.dxf"
+    _make_dxf(dxf_path)
+    service = PluginJobService(tmp_path / "data")
+    analyzed = service.analyze_drawing(
+        {"dxf_path": str(dxf_path), "cold_start": True}
+    )
+    job_id = analyzed["job_id"]
+    service.configure_nesting(
+        _waterjet_config(
+            job_id,
+            ordered_pairing_parameters={"small_area_ratio": 0.37},
+        )
+    )
+
+    nested = service.advance_until_gate(
+        {
+            "job_id": job_id,
+            "gate": "drawing",
+            "decision": "confirm",
+        }
+    )
+    effective = nested["summary"]["ordered_pairing_parameters"]
+    stats = nested["summary"]["optimizer_stats"]
+    assert effective["small_area_ratio"] == 0.37
+    assert stats["ordered_effective_parameters"] == effective
+    assert stats["ordered_pair_path"] is True
+
+    runtime, _manifest = service._runtime_and_manifest(job_id)
+    revision = runtime.context.nesting_revisions[-1]
+    assert (
+        revision.request.feedback["optimizer"]
+        ["ordered_pairing_parameters"]
+        == effective
+    )
+
+    validated = service.advance_until_gate(
+        {
+            "job_id": job_id,
+            "gate": "nesting",
+            "decision": "confirm",
+        }
+    )
+    assert validated["stage"] == "postprocess_confirmed"
+    dxf_path_out = tmp_path / "pairing_nested.dxf"
+    dxf_execution = runtime.worker.execute(
+        ToolCall("write_dxf", {"path": str(dxf_path_out)}),
+        stage=runtime.session.stage,
+    )
+    assert dxf_execution.ok is True
+    dxf_doc = ezdxf.readfile(dxf_path_out)
+    notes = "\n".join(
+        entity.dxf.text
+        for entity in dxf_doc.modelspace()
+        if entity.dxftype() == "TEXT"
+        and entity.dxf.layer == "NOTES"
+    )
+    assert "有序配对参数:" in notes
+    assert "small_area_ratio=0.37" in notes
+
+    report_path = tmp_path / "pairing_report.json"
+    execution = runtime.worker.execute(
+        ToolCall("write_report", {"path": str(report_path)}),
+        stage=runtime.session.stage,
+    )
+    assert execution.ok is True
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert (
+        report["parameters"]["optimizer"]
+        ["ordered_effective_parameters"]
+        == effective
+    )

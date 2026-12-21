@@ -16,12 +16,15 @@ or claim a successful result without checking the tool's structured response.
    license-gated and `stonebot_license_status` is not active, explain the
    request/import flow and use `stonebot_import_license` only with the signed
    vendor file.
+   Before any drawing-writing step, ask the user how parts should be coded.
+   When original codes exist, explicitly ask whether to keep them unchanged or
+   apply a named/described modification; never infer the choice.
 2. For a new drawing without a matching profile, call
    `stonebot_propose_profile`, show its questions and evidence, and call
    `stonebot_register_profile` with `confirmed=true` only after the user
    explicitly approves the draft. The tool writes to the writable per-user
    profile overlay; never edit repository profile files.
-3. Call `stonebot_analyze_drawing`.
+3. Call `stonebot_analyze_drawing` with the user's explicit numbering decision.
 4. Report the drawing profile, panel count, hole count, numbered count and
    audit-issue severity totals.
 5. If the user reports wrong panels, holes, materials or numbers, call
@@ -61,12 +64,21 @@ or claim a successful result without checking the tool's structured response.
 14. Call `stonebot_confirm_nesting` only after the user accepts the board count.
 15. When the user confirms final output, call
     `stonebot_choose_output_directory` and wait for the user to select a folder
-    with the native picker. If canceled, stop without finalizing. Then call
-    `stonebot_finalize_job` with that exact `output_directory`.
-16. The default delivery is exactly two files: the in-place DXF and nested
-    DXF. Do not generate a Word report unless the user explicitly requests
-    one. For that request, choose a folder with purpose `word_report`, then
-    call `stonebot_export_word_report`.
+    with the native picker. If canceled, stop without finalizing. Also ask the
+    user explicitly whether to include the optional material-summary XLSX;
+    never decide this on their behalf. Then call `stonebot_finalize_job` with
+    that exact `output_directory` and `include_material_summary` set to the
+    user's choice.
+16. The default original-position DXF contains only recognized geometry and
+    the user-confirmed codes. Dimensions, material/thickness labels, closure
+    notes and other annotations are opt-in through `numbered_dxf_options`;
+    never add them unless the user requests them. The default delivery is
+    exactly two files: the in-place DXF and nested DXF. Set
+    `include_material_summary=true` only when the user explicitly
+    chooses to receive the material-summary XLSX as an additional file. Do not
+    generate a Word report unless the user explicitly requests one. For that
+    request, choose a folder with purpose `word_report`, then call
+    `stonebot_export_word_report`.
 17. After completion, an explicit artificial-stone pattern-effect request may
     call `stonebot_generate_textured_drawing`. Ask for a standard pattern
     manifest whose images exactly cover the usable sheet area and exclude the
@@ -88,10 +100,16 @@ directory. Never route workbook rows through the DXF audit gates.
 - Do not call `stonebot_cancel_job` unless the user explicitly asks to cancel.
 - Never finalize without a user-selected save folder.
 - Never infer, reuse or silently default a save folder.
+- Never draw the original-position DXF before asking how parts should be coded;
+  when original codes exist, ask whether to preserve or change them.
+- Keep the original-position DXF minimal by default: recognized geometry plus
+  chosen codes only. Add dimensions, material/thickness labels, closure notes
+  or other annotations only on explicit user request.
 - Do not generate Word reports proactively.
 - A drawing confirmation triggers nesting. A nesting confirmation triggers
-  postprocessing and hard validation. Finalization copies only the two DXF
-  deliverables into the folder selected by the user.
+  postprocessing and hard validation. Finalization copies the two required DXF
+  deliverables into the folder selected by the user and appends the material
+  summary XLSX only when `include_material_summary=true` was explicitly chosen.
 - Do not modify source DXF files or artifact files directly.
 - Do not apply a profile-learning change automatically. Corrections generate
   evidence and candidate patches; project activation requires explicit

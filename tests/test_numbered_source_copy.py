@@ -1,7 +1,7 @@
-"""R1 原位 DXF：只重画已识别零件并重建必要尺寸。
+"""R2 原位 DXF：默认只重画识别几何与用户确认编码。
 
-源图的辅助几何、填充、旧文字和旧标注不进入输出；源图只用于读取标注样式。
-输出按语义分层，并重新生成编号、材料说明和长宽尺寸。
+源图的辅助几何、填充、旧文字和旧标注不进入输出。尺寸、材料说明和闭合提示
+仅在显式请求时加入。
 """
 
 from __future__ import annotations
@@ -10,9 +10,11 @@ from pathlib import Path
 
 import ezdxf
 import pytest
+from shapely.geometry import box
 
 from src.drawing_profile import DrawingProfile, read_dxf_with_profile
 from src.dxf_writer import write_numbered_parts_dxf
+from src.models import Part
 from src.numbering import assign_numbers
 
 
@@ -59,7 +61,7 @@ def _source(path: Path) -> None:
     doc.saveas(path)
 
 
-def _numbered(tmp_path: Path):
+def _numbered(tmp_path: Path, **writer_options):
     source = tmp_path / "source.dxf"
     _source(source)
     parts_data, _doc = read_dxf_with_profile(
@@ -74,11 +76,12 @@ def _numbered(tmp_path: Path):
         str(output),
         source_path=str(source),
         material_headers=None,
+        **writer_options,
     )
     return source, output, parts, ezdxf.readfile(output)
 
 
-def test_source_auxiliary_geometry_is_not_copied_and_dimensions_are_rebuilt(
+def test_default_output_contains_only_geometry_and_numbers(
     tmp_path,
 ):
     source_path, _output, _parts, doc = _numbered(tmp_path)
@@ -86,13 +89,13 @@ def test_source_auxiliary_geometry_is_not_copied_and_dimensions_are_rebuilt(
 
     # 单位与精度随源文件保留
     assert doc.header["$INSUNITS"] == 4
-    assert doc.header["$DIMDEC"] == 2
 
-    # 源图旧尺寸/旧文字不复制，但已识别零件会重新生成两个必要尺寸。
-    rebuilt_dimensions = list(msp.query('*[layer=="DIMENSIONS"]'))
-    assert len(rebuilt_dimensions) == 2
-    assert {entity.dxftype() for entity in rebuilt_dimensions} == {"DIMENSION"}
-    assert list(msp.query("*[layer=='TEXT']")) == []
+    # 默认不生成尺寸、材料或闭合提示。
+    assert list(msp.query('*[layer=="DIMENSIONS"]')) == []
+    assert list(msp.query('*[layer=="MATERIALS"]')) == []
+    assert list(msp.query('*[layer=="CHECK_CLOSURE"]')) == []
+    assert list(msp.query('*[layer=="OUTER"]'))
+    assert list(msp.query('TEXT[layer=="NUMBERS"]'))
     assert list(msp.query("MTEXT")) == []
     assert all(
         entity.dxf.text != "台面 20mm 厚，圆边"
@@ -104,21 +107,28 @@ def test_source_auxiliary_geometry_is_not_copied_and_dimensions_are_rebuilt(
     assert list(msp.query("HATCH")) == []
 
 
-def test_panel_is_relayered_and_colored_by_material(tmp_path):
+def test_minimal_panel_is_white_without_material_layer(tmp_path):
     _source_path, _output, _parts, doc = _numbered(tmp_path)
     outers = list(doc.modelspace().query('*[layer=="OUTER"]'))
     assert len(outers) == 1
-    # 单一材料 → 调色板第一个颜色（红）
-    assert outers[0].dxf.color == 1
+    assert outers[0].dxf.color == 7
 
 
-def test_numbers_and_material_thickness_are_annotated(tmp_path):
-    _source_path, _output, _parts, doc = _numbered(tmp_path)
+def test_optional_annotations_are_added_only_when_requested(tmp_path):
+    _source_path, _output, _parts, doc = _numbered(
+        tmp_path,
+        include_dimensions=True,
+        include_materials=True,
+        include_closure_checks=True,
+    )
     msp = doc.modelspace()
     numbers = [e.dxf.text for e in msp.query('TEXT[layer=="NUMBERS"]')]
     assert numbers
     materials = [e.dxf.text for e in msp.query('TEXT[layer=="MATERIALS"]')]
     assert any("ST-8" in text and "20mm" in text for text in materials)
+    assert len(list(msp.query('*[layer=="DIMENSIONS"]'))) == 2
+    outers = list(msp.query('*[layer=="OUTER"]'))
+    assert outers[0].dxf.color == 1
 
 
 def test_default_thickness_noted_when_drawing_has_none(tmp_path):
@@ -135,3 +145,30 @@ def test_default_thickness_noted_when_drawing_has_none(tmp_path):
     parts = assign_numbers(parts_data, skip_unnumbered=False)
     assert parts[0].thickness_source == "default"
     assert parts[0].thickness_mm == pytest.approx(20.0)
+
+
+def test_original_labels_are_repeated_verbatim_by_default(tmp_path):
+    parts = []
+    for index, x in enumerate((0.0, 500.0), start=1):
+        polygon = box(x, 0, x + 300, 200)
+        parts.append(
+            Part(
+                id=index,
+                number="01B6" if index == 1 else "01B6-2",
+                original_number="01B6",
+                polygon=polygon,
+                outer_polygon=polygon,
+                label_position=(x + 150, 100),
+            )
+        )
+
+    output = tmp_path / "original_codes.dxf"
+    write_numbered_parts_dxf(parts, str(output))
+    numbers = [
+        entity.dxf.text
+        for entity in ezdxf.readfile(output).modelspace().query(
+            'TEXT[layer=="NUMBERS"]'
+        )
+    ]
+
+    assert numbers == ["01B6", "01B6"]

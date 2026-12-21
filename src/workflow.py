@@ -30,12 +30,16 @@ from src.case_library import load_cases, load_case_profile, match_case
 from src.deepnest_engine import nest_parts_deepnest
 from src.dxf_reader import read_dxf
 from src.input_guard import DXFInputLimits, guarded_read
+from src.irregular_block_nesting import (
+    is_contact_block_candidate,
+    nest_contact_blocks,
+)
 from src.models import NestingResult, Part, Sheet
 from src.profile_paths import load_merged_cases, load_merged_profiles
 from src.uniform_nesting import balance_nesting_result
 from src.nesting import nest_parts, validate_nesting
 from src.numbering import assign_numbers
-from src.pairing import nest_parts_deepnest_paired
+from src.ordered_pair_nesting import nest_ordered_pairs
 from src.rule_contracts import RuleVersion
 from src.postprocess import PostProcessor, diagnose_postprocess, diagnose_waterjet, estimate_kerf_material
 from src.recognized_contract import parts_data_to_recognized_drawing
@@ -631,7 +635,8 @@ def _nest_one_group(parts, width_mm, height_mm, special_w, special_h,
                     low_fill_threshold=0.6, candidate_mode="bbox",
                     saw_clearance_mm=None,
                     certified=False,
-                    rule: RuleVersion | None = None):
+                    rule: RuleVersion | None = None,
+                    ordered_pairing_parameters: dict[str, Any] | None = None):
     """Nest one material group and return result plus group stats."""
     normal_parts = []
     special_parts = []
@@ -700,16 +705,45 @@ def _nest_one_group(parts, width_mm, height_mm, special_w, special_h,
                     "--low-fill-rework 暂不与 --pairing 组合使用；"
                     "配对单元重排尚未实现"
                 )
-            if pairing:
-                results.append(nest_parts_deepnest_paired(
+            if candidate_mode == "contact_blocks":
+                if pairing:
+                    raise ValueError(
+                        "candidate_mode=contact_blocks 不能与 --pairing 合用"
+                    )
+                if low_fill_rework:
+                    raise ValueError(
+                        "candidate_mode=contact_blocks 不能与 "
+                        "--low-fill-rework 合用"
+                    )
+                if not profile.arbitrary_rotation:
+                    raise ValueError(
+                        "contact_blocks 需要允许任意角度旋转"
+                    )
+            if candidate_mode == "contact_blocks" and is_contact_block_candidate(
+                group_parts
+            ):
+                results.append(nest_contact_blocks(
+                    group_parts,
+                    width_mm,
+                    height_mm,
+                    effective_thickness,
+                    unit=unit.value,
+                    seed=seed,
+                    pack_trials=max(12000, max(1, trials) * 3000),
+                ))
+                if stats is not None:
+                    stats["deepnest_candidate_mode"] = "contact_blocks"
+                    stats["contact_block_path"] = True
+            elif pairing:
+                results.append(nest_ordered_pairs(
                     group_parts, width_mm, height_mm, effective_thickness,
-                    unit=unit.value, trials=trials, seed=seed,
-                    rotations=profile.rotation,
-                    arbitrary_rotation=profile.arbitrary_rotation,
-                    first_part_left_edge=first_left,
-                    rotation_step=15.0 if quick else 5.0,
+                    unit=unit.value,
+                    stats=stats,
+                    parameters=ordered_pairing_parameters,
                     rule=rule,
-                    process_class=profile.processing_class))
+                ))
+                if stats is not None:
+                    stats["deepnest_candidate_mode"] = "ordered_pairs"
             else:
                 results.append(nest_parts_deepnest(
                     group_parts, width_mm, height_mm, effective_thickness,
@@ -725,7 +759,11 @@ def _nest_one_group(parts, width_mm, height_mm, special_w, special_h,
                              else None),
                     low_fill_rework=low_fill_rework,
                     low_fill_threshold=low_fill_threshold,
-                    candidate_mode=candidate_mode,
+                    candidate_mode=(
+                        "bbox"
+                        if candidate_mode == "contact_blocks"
+                        else candidate_mode
+                    ),
                     stats=stats,
                     rule=rule,
                     process_class=profile.processing_class))
@@ -798,7 +836,9 @@ def nest_groups(parts, groups, width_mm, height_mm, special_w, special_h,
                 saw_clearance_mm=None,
                 certified=False,
                 target_sheet_count=None,
-                rule: RuleVersion | None = None) -> GroupNestingOutcome:
+                rule: RuleVersion | None = None,
+                ordered_pairing_parameters: dict[str, Any] | None = None
+                ) -> GroupNestingOutcome:
     """Nest every material group and combine into a single NestingResult."""
     t0 = time.time()
     group_results = []
@@ -828,6 +868,7 @@ def nest_groups(parts, groups, width_mm, height_mm, special_w, special_h,
                 saw_clearance_mm=saw_clearance_mm,
                 certified=certified,
                 rule=rule,
+                ordered_pairing_parameters=ordered_pairing_parameters,
             )
         )
         group_results.append(group_result)

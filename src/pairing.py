@@ -94,6 +94,37 @@ def _edge_midpoint(edge):
     return ((x0 + x1) / 2.0, (y0 + y1) / 2.0)
 
 
+def _best_pair_edge_index(poly) -> tuple[int, float]:
+    """Choose the 180-degree common-edge pair with the best rectangularity.
+
+    The former implementation always picked the longest edge.  Some shapes
+    (for example the small trapezoid family) pair into an exact rectangle on a
+    different edge, while the longest-edge pair remains an irregular block.
+    """
+    edges = _edges(poly)
+    best_index = 0
+    best_fill = -1.0
+    for index, edge in enumerate(edges):
+        reflected = affinity.rotate(
+            poly,
+            180.0,
+            origin=_edge_midpoint(edge),
+        )
+        try:
+            module = shapely.union(poly, reflected, grid_size=0.001)
+        except Exception:
+            continue
+        if module.geom_type != "Polygon" or module.is_empty:
+            continue
+        minx, miny, maxx, maxy = module.bounds
+        box_area = max((maxx - minx) * (maxy - miny), 1e-9)
+        fill = float(module.area) / box_area
+        if fill > best_fill + 1e-9:
+            best_fill = fill
+            best_index = index
+    return best_index, best_fill
+
+
 def _single_unit(part: Part) -> PairingUnit:
     return PairingUnit(
         outer_polygon=part.outer_polygon,
@@ -103,9 +134,22 @@ def _single_unit(part: Part) -> PairingUnit:
     )
 
 
-def _build_pair_unit(a: Part, b: Part) -> PairingUnit | None:
+def _build_pair_unit(
+    a: Part,
+    b: Part,
+    *,
+    pair_edge_index: int | None = None,
+    snap_to_grid: bool = True,
+) -> PairingUnit | None:
     """Return a 180-degree shared-edge module, or None if the pair is unsafe."""
-    edge_a = _longest_edge(a.outer_polygon)
+    edges_a = _edges(a.outer_polygon)
+    if not edges_a:
+        return None
+    if pair_edge_index is None:
+        pair_edge_index, _fill = _best_pair_edge_index(a.outer_polygon)
+    if pair_edge_index < 0 or pair_edge_index >= len(edges_a):
+        return None
+    edge_a = edges_a[pair_edge_index]
     mid_a = _edge_midpoint(edge_a)
     q_outer = affinity.rotate(a.outer_polygon, 180.0, origin=mid_a)
 
@@ -114,7 +158,10 @@ def _build_pair_unit(a: Part, b: Part) -> PairingUnit | None:
         b.outer_polygon.centroid.x - a.outer_polygon.centroid.x,
         b.outer_polygon.centroid.y - a.outer_polygon.centroid.y,
     )
-    edge_b = _longest_edge(b.outer_polygon)
+    edges_b = _edges(b.outer_polygon)
+    if pair_edge_index >= len(edges_b):
+        return None
+    edge_b = edges_b[pair_edge_index]
     mid_b = _edge_midpoint(edge_b)
     test_outer = affinity.translate(
         affinity.rotate(b.outer_polygon, 180.0, origin=mid_b),
@@ -124,19 +171,113 @@ def _build_pair_unit(a: Part, b: Part) -> PairingUnit | None:
     if test_outer.distance(q_outer) > 2.0:
         return None
 
-    module_outer = a.outer_polygon.union(q_outer)
+    snap_precision = 0.001
+    local_a_outer = a.outer_polygon
+    local_b_outer = test_outer
+    try:
+        module_outer = a.outer_polygon.union(test_outer)
+        if module_outer.geom_type != "Polygon" and snap_to_grid:
+            # Source vertices from identical DXF instances can differ by a few
+            # microns.  Raw Shapely unions then leave two almost-touching
+            # shells, so snap both local geometries and the module to the same
+            # 0.001 mm grid before merging the intended common edge.
+            local_a_outer = shapely.set_precision(
+                a.outer_polygon,
+                snap_precision,
+            )
+            local_b_outer = shapely.set_precision(
+                test_outer,
+                snap_precision,
+            )
+            module_outer = shapely.union(
+                local_a_outer,
+                local_b_outer,
+                grid_size=snap_precision,
+            )
+        elif module_outer.geom_type != "Polygon":
+            return None
+    except Exception:
+        # Degenerate near-congruent shapes may make the Boolean union fail.
+        # Pairing is an optional optimisation, so fall back to singles.
+        return None
+    # A valid 180-degree common-edge pair must form one connected Polygon.
+    # Near-congruent shapes can pass the distance tolerance above yet still
+    # leave a microscopic gap; their union is a MultiPolygon and cannot be
+    # consumed by the downstream single-contour placement helpers. Fail back
+    # to two independent single parts instead of producing a broken module.
+    if module_outer.geom_type != "Polygon" or module_outer.is_empty:
+        return None
+    # The sub-millimetre union grid can move a shared boundary by up to
+    # ~0.001 mm relative to the unsnapped source parts.  Expand the placement
+    # envelope by a negligible 0.01 mm so both real contours remain strictly
+    # inside it; otherwise two modules can be placed on a 0.001 mm-rounded
+    # common edge and the final unsnapped parts overlap by a few square
+    # micrometres.
+    if snap_to_grid:
+        module_outer = module_outer.buffer(0.01, join_style=2)
 
     def local_transform(geom):
         geom = affinity.rotate(geom, 180.0, origin=mid_b)
         return affinity.translate(geom, xoff=-delta[0], yoff=-delta[1])
 
+    local_a_polygon = a.polygon
+    local_a_holes = list(a.holes)
+    local_b_polygon = local_transform(b.polygon)
+    local_b_holes = [local_transform(h) for h in b.holes]
+    if local_a_outer is not a.outer_polygon:
+        local_a_polygon = shapely.set_precision(
+            local_a_polygon,
+            snap_precision,
+        )
+        local_a_holes = [
+            shapely.set_precision(hole, snap_precision)
+            for hole in local_a_holes
+        ]
+        local_b_polygon = shapely.set_precision(
+            local_b_polygon,
+            snap_precision,
+        )
+        local_b_holes = [
+            shapely.set_precision(hole, snap_precision)
+            for hole in local_b_holes
+        ]
+        local_a_outer = shapely.set_precision(
+            local_a_outer,
+            snap_precision,
+        )
+    local_a = Part(
+        id=a.id,
+        number=a.number,
+        polygon=local_a_polygon,
+        outer_polygon=local_a_outer,
+        holes=local_a_holes,
+        original_number=a.original_number,
+        material_group=a.material_group,
+        packing_group=a.packing_group,
+        material_column=a.material_column,
+        group_id=a.group_id,
+        area=a.area,
+        label_position=a.label_position,
+        outer_shape=a.outer_shape,
+        outer_arcs=list(a.outer_arcs or []),
+        hole_shapes=list(a.hole_shapes or []),
+        outer_polyline=a.outer_polyline,
+        outer_curve=a.outer_curve,
+        acis_curve_source=a.acis_curve_source,
+        acis_region_handle=a.acis_region_handle,
+        thickness_mm=a.thickness_mm,
+        thickness_source=a.thickness_source,
+        source_outer_polygon=a.outer_polygon,
+        placement_rot=0.0,
+        allowed_rotations=a.allowed_rotations,
+    )
     label_b = local_transform(Point(b.label_position))
     local_b = Part(
         id=b.id,
         number=b.number,
-        polygon=local_transform(b.polygon),
-        outer_polygon=q_outer,
-        holes=[local_transform(h) for h in b.holes],
+        polygon=local_b_polygon,
+        outer_polygon=local_b_outer,
+        holes=local_b_holes,
         original_number=b.original_number,
         material_group=b.material_group,
         packing_group=b.packing_group,
@@ -144,6 +285,15 @@ def _build_pair_unit(a: Part, b: Part) -> PairingUnit | None:
         group_id=b.group_id,
         area=b.area,
         label_position=(label_b.x, label_b.y),
+        outer_shape=b.outer_shape,
+        outer_arcs=list(b.outer_arcs or []),
+        hole_shapes=list(b.hole_shapes or []),
+        outer_polyline=b.outer_polyline,
+        outer_curve=b.outer_curve,
+        acis_curve_source=b.acis_curve_source,
+        acis_region_handle=b.acis_region_handle,
+        thickness_mm=b.thickness_mm,
+        thickness_source=b.thickness_source,
         source_outer_polygon=b.outer_polygon,
         placement_rot=180.0,
         allowed_rotations=b.allowed_rotations,
@@ -152,23 +302,43 @@ def _build_pair_unit(a: Part, b: Part) -> PairingUnit | None:
     return PairingUnit(
         outer_polygon=module_outer,
         area=a.area + b.area,
-        local_parts=[a, local_b],
+        local_parts=[local_a, local_b],
         number=f"PAIR:{a.number}|{b.number}",
     )
 
 
-def build_pairing_units(parts: list[Part]) -> list[PairingUnit]:
+def build_pairing_units(
+    parts: list[Part],
+    *,
+    edge_strategy: str = "longest",
+    snap_to_grid: bool = True,
+) -> list[PairingUnit]:
     clusters = defaultdict(list)
     for part in parts:
         clusters[_shape_signature(part.outer_polygon)].append(part)
 
     units: list[PairingUnit] = []
     for items in clusters.values():
+        if edge_strategy == "rectangular":
+            pair_edge_index, _fill = _best_pair_edge_index(
+                items[0].outer_polygon
+            )
+        else:
+            edges = _edges(items[0].outer_polygon)
+            pair_edge_index = max(
+                range(len(edges)),
+                key=lambda index: _edge_len(edges[index]),
+            )
         pair_count = len(items) // 2
         for i in range(pair_count):
             a = items[2 * i]
             b = items[2 * i + 1]
-            unit = _build_pair_unit(a, b)
+            unit = _build_pair_unit(
+                a,
+                b,
+                pair_edge_index=pair_edge_index,
+                snap_to_grid=snap_to_grid,
+            )
             if unit is None:
                 units.append(_single_unit(a))
                 units.append(_single_unit(b))
@@ -252,6 +422,52 @@ def _greedy_pairing_units(
     return sheets
 
 
+def _shape_first_sort_key(
+    units: list[PairingUnit],
+    *,
+    cluster_order: str,
+    within_order: str,
+    seed: int,
+):
+    """Sort pairing units by shape family, then by a deterministic size key."""
+    clusters: dict[object, list[PairingUnit]] = defaultdict(list)
+    for unit in units:
+        clusters[_shape_signature(unit.outer_polygon)].append(unit)
+
+    def envelope_area(unit: PairingUnit) -> float:
+        minx, miny, maxx, maxy = unit.outer_polygon.bounds
+        return max((maxx - minx) * (maxy - miny), 1.0)
+
+    def cluster_key(signature):
+        members = clusters[signature]
+        total_area = sum(unit.area for unit in members)
+        if cluster_order == "count":
+            return (-len(members), -total_area, signature)
+        if cluster_order == "envelope":
+            return (
+                -sum(envelope_area(unit) for unit in members),
+                -len(members),
+                signature,
+            )
+        return (-total_area, -len(members), signature)
+
+    ordered_signatures = sorted(clusters, key=cluster_key)
+    cluster_rank = {
+        signature: rank
+        for rank, signature in enumerate(ordered_signatures)
+    }
+    within_sort = _make_sort_key(within_order, seed)
+    signature_by_id = {
+        id(unit): _shape_signature(unit.outer_polygon)
+        for unit in units
+    }
+    return lambda unit: (
+        cluster_rank[signature_by_id[id(unit)]],
+        within_sort(unit),
+        unit.number,
+    )
+
+
 def _materialize_pairing(
     sheets_pl: list,
     sheet_w: float,
@@ -299,6 +515,15 @@ def _materialize_pairing(
                     group_id=local.group_id,
                     area=local.area,
                     label_position=(label.x, label.y),
+                    outer_shape=local.outer_shape,
+                    outer_arcs=list(local.outer_arcs or []),
+                    hole_shapes=list(local.hole_shapes or []),
+                    outer_polyline=local.outer_polyline,
+                    outer_curve=local.outer_curve,
+                    acis_curve_source=local.acis_curve_source,
+                    acis_region_handle=local.acis_region_handle,
+                    thickness_mm=local.thickness_mm,
+                    thickness_source=local.thickness_source,
                     source_outer_polygon=(
                         local.source_outer_polygon
                         or local.outer_polygon
@@ -340,20 +565,75 @@ def nest_parts_deepnest_paired(
     progress=None,
     rule: RuleVersion | None = None,
     process_class: str = "waterjet_laser",
+    edge_strategy: str = "longest",
+    shape_first: bool = False,
+    pairing_strategy: str = "adaptive",
+    snap_to_grid: bool = False,
 ) -> NestingResult:
     if not parts:
         raise ValueError("paired DeepNest nesting requires at least one part")
 
     active_rule = resolve_rule(rule)
-    units = build_pairing_units(parts)
+    units = build_pairing_units(
+        parts,
+        edge_strategy=edge_strategy,
+        snap_to_grid=snap_to_grid,
+    )
     cache: dict = {}
-    order_names = ["area", "short", "long", "jitter"]
+    shape_first_specs = [
+        ("total", "area"),
+        ("count", "area"),
+        ("total", "short"),
+        ("envelope", "long"),
+    ]
+    legacy_orders = ("area", "short", "long", "jitter")
+    strategy = str(pairing_strategy or "").casefold()
+    if shape_first:
+        strategy = "shape_first"
+    if strategy not in {"legacy", "shape_first", "adaptive"}:
+        raise ValueError(
+            "pairing_strategy must be legacy, shape_first or adaptive"
+        )
+    trials_n = max(1, int(trials))
+    if strategy == "adaptive":
+        candidate_specs = [
+            (index, "legacy", legacy_orders[index % len(legacy_orders)])
+            for index in range(trials_n)
+        ] + [
+            (index, "shape_first", shape_first_specs[
+                index % len(shape_first_specs)
+            ])
+            for index in range(trials_n)
+        ]
+    elif strategy == "shape_first":
+        candidate_specs = [
+            (index, "shape_first", shape_first_specs[
+                index % len(shape_first_specs)
+            ])
+            for index in range(trials_n)
+        ]
+    else:
+        candidate_specs = [
+            (index, "legacy", legacy_orders[index % len(legacy_orders)])
+            for index in range(trials_n)
+        ]
     best_pl = None
     best_key = None
 
-    for trial in range(max(1, trials)):
-        name = order_names[trial % len(order_names)]
-        sort_key = _make_sort_key(name, seed + trial)
+    for trial, candidate_strategy, order_spec in candidate_specs:
+        if candidate_strategy == "shape_first":
+            cluster_order, within_order = order_spec
+            sort_key = _shape_first_sort_key(
+                units,
+                cluster_order=cluster_order,
+                within_order=within_order,
+                seed=seed + trial,
+            )
+        else:
+            sort_key = _make_sort_key(
+                str(order_spec),
+                seed + trial,
+            )
         sheets_pl = _greedy_pairing_units(
             units, sheet_width, sheet_height, cache,
             rotations, arbitrary_rotation, rotation_step,

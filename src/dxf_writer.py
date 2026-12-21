@@ -189,14 +189,36 @@ def _write_nested_dxf_impl(result: NestingResult,
     board_w, board_h = board_size if board_size else (None, None)
     COLS = 6
     GAP = 200
+    material_sequence: dict[str, int] = {}
+    sheet_offsets: list[tuple[float, float]] = []
     for i, sheet in enumerate(result.sheets):
         col = i % COLS
         row = i // COLS
         ox = col * (sheet.width + GAP)
         oy = row * (sheet.height + GAP)
+        sheet_offsets.append((float(ox), float(oy)))
+        material_codes = sorted({
+            str(
+                getattr(part, "material_group", None)
+                or getattr(part, "packing_group", None)
+                or ""
+            ).strip()
+            for part in sheet.parts
+            if str(
+                getattr(part, "material_group", None)
+                or getattr(part, "packing_group", None)
+                or ""
+            ).strip()
+        })
+        material_code = "+".join(material_codes) if material_codes else "NA"
+        material_sequence[material_code] = (
+            material_sequence.get(material_code, 0) + 1
+        )
+        sheet_label = f"{material_code}-{material_sequence[material_code]:02d}"
         _write_sheet_block(doc, sheet, ox, oy,
                            layer_border, layer_outer,
                            layer_holes, layer_numbers,
+                           label=sheet_label,
                            board_size=(board_w, board_h))
 
     if notes_lines:
@@ -213,6 +235,27 @@ def _write_nested_dxf_impl(result: NestingResult,
             "$LIMMAX": (("10", xmax), ("20", ymax)),
         },
     )
+    if any(
+        bool(getattr(part, "acis_curve_source", False))
+        for sheet in result.sheets
+        for part in sheet.parts
+    ):
+        from src.acis_regions import (
+            RegionCurveFidelityError,
+            validate_nested_dxf_curve_fidelity,
+        )
+
+        issues = validate_nested_dxf_curve_fidelity(
+            output_path,
+            result,
+            sheet_offsets,
+        )
+        if issues:
+            Path(output_path).unlink(missing_ok=True)
+            raise RegionCurveFidelityError(
+                "排板 DXF 与源 ACIS REGION 真实曲线边界比对失败："
+                + "; ".join(issues[:10])
+            )
 
 
 def _write_sheet_block(doc, sheet: Sheet, ox: float, oy: float,
@@ -327,18 +370,19 @@ def write_list_nesting_dxf(
     col_step = max_width + GAP
     row_step = max_height + GAP
     block_index = 0
+    material_sequence: dict[str, int] = {}
     for material, _, result in group_results:
+        material_code = str(material or "").strip() or "NA"
         for sheets in _group_sheets_by_layout(result.sheets):
             representative = sheets[0]
             count = len(sheets)
+            sequence = material_sequence.get(material_code, 0) + 1
+            material_sequence[material_code] = sequence + count - 1
             col = block_index % COLS
             row = block_index // COLS
             ox = col * col_step
             oy = row * row_step
 
-            size_label = f"{representative.width:.0f}x{representative.height:.0f}"
-            if material:
-                size_label = f"{material} | {size_label}"
             _write_sheet_block(
                 doc,
                 representative,
@@ -348,7 +392,7 @@ def write_list_nesting_dxf(
                 layer_outer,
                 layer_holes,
                 layer_numbers,
-                label=size_label,
+                label=f"{material_code}-{sequence:02d}",
             )
             _write_sheet_quantity(
                 doc,
@@ -719,14 +763,16 @@ def _add_outline_entities(msp, part: Part, ring, layer: str) -> list:
 
 
 def _vertex_inside_arc(spec: dict, x: float, y: float,
-                       angle_margin: float = 0.5) -> bool:
+                       angle_margin: float = 1e-5) -> bool:
     """顶点是否落在该圆弧的**内部**（严格在起止角之间）。
 
     不能用"到采样折线的距离"判断：采样再密，第一个采样点离端点也有
     半径×步长 的差距（r25、32 段采样时是 1.3mm），于是圆弧端点与相邻直线的
     端点一起被判成"在圆弧上"，整段直线被吃掉——2026-10-16 台面板边缘线消失
     就是这么来的。按角度区间判定才准：半径对得上 + 角度严格落在起止角之间
-    （留一点角余量）；圆弧端点归相邻直线。
+    （留 1e-5° 数值余量）；圆弧端点归相邻直线。不能用固定较大角度余量：
+    ACIS 极小跨度圆弧或高密采样时，首末内部采样点可能紧邻端点，大余量会把
+    它们误留给折线，导致圆弧两端多出短折线，甚至整段圆弧被重复写入折线。
     """
     cx, cy = spec["center"]
     radius = float(spec["radius"])
@@ -786,22 +832,30 @@ def _ring_runs_outside_arcs(ring, arcs: list[dict]) -> list[list[tuple[float, fl
 def write_numbered_parts_dxf(parts: list, output_path: str,
                              unit_system: str = "metric",
                              material_headers: list[dict] | None = None,
-                             source_path: str | None = None) -> None:
+                             source_path: str | None = None,
+                             *,
+                             include_dimensions: bool = False,
+                             include_materials: bool = False,
+                             include_closure_checks: bool = False,
+                             preserve_original_labels: bool = True) -> None:
     """生成排板前的规格板带编号检查 DXF（保持原始坐标）。
 
-    图层：
+    默认只写原位识别几何与原始编码：
     - OUTER：台面板外轮廓
-    - HOLES：盆孔/水龙头孔（蓝色）
-    - NUMBERS：板件编号（居中）
-    - MATERIALS：板件材料号（`Part.material_group`，绿色，居编号下方）
-    - MATERIAL_HEADER：原图列头材料标签（原位复写，不改坐标）
+    - HOLES：识别到孔洞时才写（蓝色）
+    - NUMBERS：原始编码（居中，不自动追加实例后缀）
+
+    下列内容仅在用户显式要求时加入：
+    - ``include_materials=True``：MATERIALS 与 MATERIAL_HEADER；
+    - ``include_dimensions=True``：DIMENSIONS；
+    - ``include_closure_checks=True``：CHECK_CLOSURE。
 
     ``material_headers`` 为 `{"text", "point", "height"}` 列表，来自
     `drawing_profile.collect_column_materials()`：原图的「材料：ST-x」标签
     按原坐标、原字高写回独立图层，便于在 CAD 里开关对照。
 
     ``source_path`` 只用于读取源图的标注样式，不再复制源图几何。输出始终
-    是仅包含已识别规格件的干净重画图，并重新生成必要的长宽尺寸。
+    是仅包含已识别规格件的干净重画图。
     """
     doc = ezdxf.new("AC1027", setup=True)
     doc.header["$DWGCODEPAGE"] = NESTED_DXF_CODEPAGE
@@ -813,24 +867,31 @@ def write_numbered_parts_dxf(parts: list, output_path: str,
     layer_numbers = "NUMBERS"
     layer_check = "CHECK_CLOSURE"
     layer_dimensions = "DIMENSIONS"
-    for name, color in (
+    base_layers = [
         (layer_outer, WHITE),
-        (layer_holes, BLUE),
         (layer_numbers, WHITE),
-        (layer_check, ORANGE),
-        (layer_dimensions, 4),
-    ):
+    ]
+    if any(getattr(part, "holes", None) for part in parts):
+        base_layers.append((layer_holes, BLUE))
+    if include_closure_checks:
+        base_layers.append((layer_check, ORANGE))
+    if include_dimensions:
+        base_layers.append((layer_dimensions, 4))
+    for name, color in base_layers:
         doc.layers.add(name, color=color)
 
     layer_materials = "MATERIALS"
-    if any((getattr(part, "material_group", None) or "").strip() for part in parts):
+    if include_materials and any(
+        (getattr(part, "material_group", None) or "").strip()
+        for part in parts
+    ):
         doc.layers.add(layer_materials)
     else:
         layer_materials = None
 
     headers = [header for header in (material_headers or []) if header.get("text")]
     layer_material_header = "MATERIAL_HEADER"
-    if headers:
+    if include_materials and headers:
         doc.layers.add(layer_material_header)
     material_values = sorted(
         {
@@ -849,7 +910,7 @@ def write_numbered_parts_dxf(parts: list, output_path: str,
     # source geometry.  If the source has no usable DIMSTYLE, Standard is the
     # deterministic fallback.
     dimension_style = "Standard"
-    if source_path:
+    if include_dimensions and source_path:
         try:
             source_doc = ezdxf.readfile(str(source_path))
             for header_name in (
@@ -910,7 +971,7 @@ def write_numbered_parts_dxf(parts: list, output_path: str,
             outer_color = material_colors.get(
                 str(getattr(part, "material_group", "") or "").strip(),
                 WHITE,
-            )
+            ) if include_materials else WHITE
             for outline_entity in outline_entities:
                 outline_entity.dxf.color = outer_color
             group_entities.extend(outline_entities)
@@ -957,7 +1018,11 @@ def write_numbered_parts_dxf(parts: list, output_path: str,
         # 原图轮廓未闭合：额外在 CHECK_CLOSURE 图层用橙色标出，
         # 并注明缺口大小，提示用户在原位 DXF 核对。
         gap = float(getattr(part, "closure_gap", 0.0) or 0.0)
-        if gap > CLOSURE_WARNING_GAP and ext is not None:
+        if (
+            include_closure_checks
+            and gap > CLOSURE_WARNING_GAP
+            and ext is not None
+        ):
             warning_entity = msp.add_lwpolyline(
                 [(x, y) for x, y in ext.coords],
                 dxfattribs={"layer": layer_check, "color": ORANGE},
@@ -975,10 +1040,19 @@ def write_numbered_parts_dxf(parts: list, output_path: str,
             group_entities.append(note)
 
         cx, cy = _label_point(part)
+        label_text = (
+            str(
+                getattr(part, "original_number", None)
+                or getattr(part, "number", "")
+                or ""
+            )
+            if preserve_original_labels
+            else str(getattr(part, "number", "") or "")
+        )
         height = max(30.0, min(min(bw, bh) * 0.25, 80.0))
-        height = min(height, bw / (0.72 * max(len(part.number), 1)))
+        height = min(height, bw / (0.72 * max(len(label_text), 1)))
         label = msp.add_text(
-            part.number,
+            label_text,
             dxfattribs={"layer": layer_numbers, "height": height},
         )
         label.set_placement(
@@ -988,7 +1062,7 @@ def write_numbered_parts_dxf(parts: list, output_path: str,
         group_entities.append(label)
 
         material = (getattr(part, "material_group", None) or "").strip()
-        if material and layer_materials is not None:
+        if include_materials and material and layer_materials is not None:
             material_height = max(20.0, min(height * 0.6, 60.0))
             thickness = float(getattr(part, "thickness_mm", 0.0) or 0.0)
             material_text = (
@@ -1012,7 +1086,7 @@ def write_numbered_parts_dxf(parts: list, output_path: str,
 
         # Recreate manufacturing-relevant dimensions only; source annotations
         # and auxiliary geometry are intentionally never copied.
-        if bw > 1.0 and bh > 1.0:
+        if include_dimensions and bw > 1.0 and bh > 1.0:
             offset = max(18.0, min(max(bw, bh) * 0.04, 45.0))
             horizontal = msp.add_linear_dim(
                 base=(cx, b[1] - offset),
@@ -1037,7 +1111,7 @@ def write_numbered_parts_dxf(parts: list, output_path: str,
 
         _create_part_group(doc, part, group_entities)
 
-    for header in headers:
+    for header in headers if include_materials else []:
         text = str(header["text"]).strip()
         point = header.get("point")
         if not text or not point:
@@ -1060,3 +1134,22 @@ def write_numbered_parts_dxf(parts: list, output_path: str,
 
     _configure_nested_dxf_presentation(doc)
     doc.saveas(output_path)
+    if any(
+        bool(getattr(part, "acis_curve_source", False))
+        for part in parts
+    ):
+        from src.acis_regions import (
+            RegionCurveFidelityError,
+            validate_numbered_dxf_curve_fidelity,
+        )
+
+        issues = validate_numbered_dxf_curve_fidelity(
+            output_path,
+            parts,
+        )
+        if issues:
+            Path(output_path).unlink(missing_ok=True)
+            raise RegionCurveFidelityError(
+                "原位 DXF 与源 ACIS REGION 真实曲线边界比对失败："
+                + "; ".join(issues[:10])
+            )

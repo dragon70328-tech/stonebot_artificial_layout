@@ -155,16 +155,29 @@ def parse_args():
     p.add_argument("--no-rotation", action="store_true",
                    help="禁止所有旋转，规格板保持原始角度")
     p.add_argument("--pairing", action="store_true",
-                   help="启用相同形状 180° 共边配对预排（可选增强）")
+                   help="启用有序配对排板：大面积同形件先 180° 共边配对，"
+                        "同形模块锁定统一方向规则排列，小面积件配对或单件填缝")
+    p.add_argument(
+        "--ordered-pairing-parameters",
+        metavar="JSON",
+        default=None,
+        help=(
+            "R4 有序配对参数覆盖，JSON 对象，例如 "
+            "'{\"small_area_ratio\":0.35}'；必须与 --pairing 和水刀/激光"
+            "加工合用"
+        ),
+    )
     p.add_argument("--low-fill-rework", action="store_true",
                    help="水刀/激光（非配对模式）：启用有界低填充板联合重排；"
                         "只接受板数减少的完整结果")
     p.add_argument("--low-fill-threshold", type=float, default=0.6,
                    help="低填充板阈值（0~1，默认 0.6），配合 --low-fill-rework")
     p.add_argument("--candidate-mode", type=str, default="bbox",
-                   choices=["bbox", "nfp_lite"],
+                   choices=["bbox", "nfp_lite", "contact_blocks"],
                    help="水刀/激光候选位置：bbox=包围盒边缘（默认）；"
-                        "nfp_lite=增加轮廓顶点接触候选，可进入凹槽")
+                        "nfp_lite=增加轮廓顶点接触候选，可进入凹槽；"
+                        "contact_blocks=同形/混合共边块整体排板"
+                        "（适合重复异形件）")
     p.add_argument("--min-gap", type=float, default=None,
                    help="最小切割间距 mm")
     p.add_argument(
@@ -484,6 +497,39 @@ def parse_sizes_value(value: str | None) -> list[tuple[float, float]]:
         sizes.append((float(match.group(1)), float(match.group(2))))
     return sizes
 
+
+def parse_ordered_pairing_parameters(
+    value: str | None,
+) -> dict[str, float] | None:
+    """Parse and validate the JSON object accepted by the R4 override channel."""
+    if value is None or not str(value).strip():
+        return None
+    try:
+        payload = json.loads(value)
+    except json.JSONDecodeError as exc:
+        raise ValueError(
+            f"--ordered-pairing-parameters 不是有效 JSON: {exc.msg}"
+        ) from exc
+    if not isinstance(payload, dict):
+        raise ValueError(
+            "--ordered-pairing-parameters 必须是 JSON 对象"
+        )
+    from src.ordered_pair_nesting import (
+        resolve_ordered_pairing_parameters,
+    )
+    from src.rule_registry import DEFAULT_RULE_REGISTRY
+
+    try:
+        return resolve_ordered_pairing_parameters(
+            payload,
+            rule=DEFAULT_RULE_REGISTRY.active(),
+        ).as_dict()
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"--ordered-pairing-parameters 无效: {exc}"
+        ) from exc
+
+
 def parse_special_size(value: str | None) -> tuple[float, float] | None:
     if not value:
         return None
@@ -562,6 +608,7 @@ def run_with_config(dxf_path: str, config, unit: UnitSystem = UnitSystem.METRIC,
         check_only=check_only,
         quick=optimizer.quick,
         pairing=optimizer.pairing,
+        ordered_pairing_parameters=optimizer.ordered_pairing_parameters,
         reader_options=reader.to_read_options(),
         kerf_mm=sheet.kerf_mm,
         sheet_oversize=sheet.sheet_oversize,
@@ -569,7 +616,12 @@ def run_with_config(dxf_path: str, config, unit: UnitSystem = UnitSystem.METRIC,
     )
 
 
-def apply_cli_overrides_to_project_config(config, args) -> None:
+def apply_cli_overrides_to_project_config(
+    config,
+    args,
+    *,
+    ordered_pairing_parameters: dict[str, float] | None = None,
+) -> None:
     """Apply CLI flags on top of a loaded ProjectConfig."""
     if args.thickness is not None:
         config.sheet.thickness = args.thickness
@@ -620,6 +672,10 @@ def apply_cli_overrides_to_project_config(config, args) -> None:
         config.optimizer.quick = True
     if args.pairing:
         config.optimizer.pairing = True
+    if ordered_pairing_parameters is not None:
+        config.optimizer.ordered_pairing_parameters = dict(
+            ordered_pairing_parameters
+        )
 
     if args.include_unnumbered:
         config.reader.skip_unnumbered = False
@@ -828,6 +884,7 @@ def run(dxf_path: str, width: float, height: float, thickness: float,
         check_only: bool = False,
         quick: bool = False,
         pairing: bool = False,
+        ordered_pairing_parameters: dict[str, float] | None = None,
         reader_options: dict | None = None,
         input_limits=None,
         kerf_mm: float = 0.0,
@@ -874,6 +931,41 @@ def run(dxf_path: str, width: float, height: float, thickness: float,
         raise ValueError("low_fill_rework 只适用于水刀/激光加工")
     if candidate_mode != "bbox" and not profile.uses_deepnest:
         raise ValueError("非 bbox 候选模式只适用于水刀/激光加工")
+    if candidate_mode == "contact_blocks" and pairing:
+        raise ValueError(
+            "candidate_mode=contact_blocks 不能与 --pairing 合用"
+        )
+    if candidate_mode == "contact_blocks" and low_fill_rework:
+        raise ValueError(
+            "candidate_mode=contact_blocks 不能与 "
+            "--low-fill-rework 合用"
+        )
+    effective_ordered_parameters = None
+    if ordered_pairing_parameters is not None:
+        if not pairing:
+            raise ValueError(
+                "--ordered-pairing-parameters 必须与 --pairing 合用"
+            )
+        if not profile.uses_deepnest:
+            raise ValueError(
+                "--ordered-pairing-parameters 只适用于水刀/激光加工"
+            )
+        from src.ordered_pair_nesting import (
+            resolve_ordered_pairing_parameters,
+        )
+        from src.rule_registry import DEFAULT_RULE_REGISTRY
+
+        try:
+            effective_ordered_parameters = (
+                resolve_ordered_pairing_parameters(
+                    ordered_pairing_parameters,
+                    rule=DEFAULT_RULE_REGISTRY.active(),
+                ).as_dict()
+            )
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f"--ordered-pairing-parameters 无效: {exc}"
+            ) from exc
     if texture_patterns and (report_only or check_only):
         raise ValueError(
             "--texture-patterns 需要完整的排板、后处理和原位 DXF 输出，"
@@ -1282,6 +1374,7 @@ def run(dxf_path: str, width: float, height: float, thickness: float,
             rect_fast=rect_fast,
             low_fill_rework=low_fill_rework,
             low_fill_threshold=low_fill_threshold,
+            ordered_pairing_parameters=effective_ordered_parameters,
             saw_clearance_mm=(
                 saw_clearance.clearance_mm
                 if saw_clearance is not None
@@ -1731,9 +1824,21 @@ def main():
         print(f"\u9519\u8bef\uff1a{exc}")
         sys.exit(1)
 
+    try:
+        ordered_pairing_parameters = parse_ordered_pairing_parameters(
+            args.ordered_pairing_parameters
+        )
+    except ValueError as exc:
+        print(f"错误：{exc}")
+        sys.exit(1)
+
     if args.config:
         config = ProjectConfig.from_file(args.config)
-        apply_cli_overrides_to_project_config(config, args)
+        apply_cli_overrides_to_project_config(
+            config,
+            args,
+            ordered_pairing_parameters=ordered_pairing_parameters,
+        )
         try:
             outcome = run_with_config(
                 dxf_path,
@@ -1746,6 +1851,9 @@ def main():
         except AmbiguousProfileError as exc:
             print(format_ambiguous_profile_error(exc))
             sys.exit(2)
+        except ValueError as exc:
+            print(f"错误：{exc}")
+            sys.exit(1)
         if args.check_only:
             sys.exit(check_only_exit_code(outcome))
         return
@@ -1774,6 +1882,12 @@ def main():
 
     file_suffix = Path(dxf_path).suffix.lower()
     if args.list_nest or file_suffix in {".xlsx", ".xls", ".pdf"}:
+        if ordered_pairing_parameters is not None:
+            print(
+                "错误：--ordered-pairing-parameters 只适用于水刀/激光配对排板，"
+                "不适用于清单排板"
+            )
+            sys.exit(1)
         unit = UnitSystem.IMPERIAL if args.imperial else UnitSystem.METRIC
         if args.sizes:
             raw_sizes = parse_sizes_value(args.sizes)
@@ -1900,9 +2014,22 @@ def main():
     if args.candidate_mode != "bbox" and not profile.uses_deepnest:
         print("错误：非 bbox 候选模式只适用于水刀/激光加工")
         sys.exit(1)
+    if args.candidate_mode == "contact_blocks" and args.pairing:
+        print("错误：--candidate-mode contact_blocks 不能与 --pairing 合用")
+        sys.exit(1)
+    if args.candidate_mode == "contact_blocks" and args.low_fill_rework:
+        print("错误：--candidate-mode contact_blocks 不能与 --low-fill-rework 合用")
+        sys.exit(1)
     if args.low_fill_rework and args.pairing:
         print("错误：--low-fill-rework 暂不与 --pairing 组合使用")
         sys.exit(1)
+    if ordered_pairing_parameters is not None:
+        if not args.pairing:
+            print("错误：--ordered-pairing-parameters 必须与 --pairing 合用")
+            sys.exit(1)
+        if not profile.uses_deepnest:
+            print("错误：--ordered-pairing-parameters 只适用于水刀/激光加工")
+            sys.exit(1)
 
     raw_oversize = parse_sheet_oversize(args.sheet_oversize)
     sheet_oversize = (
@@ -1934,6 +2061,7 @@ def main():
                 low_fill_rework=args.low_fill_rework,
                 low_fill_threshold=args.low_fill_threshold,
                 candidate_mode=args.candidate_mode,
+                ordered_pairing_parameters=ordered_pairing_parameters,
             )
         )
 
@@ -1975,6 +2103,7 @@ def main():
             low_fill_rework=args.low_fill_rework,
             low_fill_threshold=args.low_fill_threshold,
             candidate_mode=args.candidate_mode,
+            ordered_pairing_parameters=ordered_pairing_parameters,
             material_filter=parse_material_filter(args.material),
             texture_patterns=args.texture_patterns,
             texture_output=args.texture_output,
@@ -1989,6 +2118,9 @@ def main():
     except AmbiguousProfileError as exc:
         print(format_ambiguous_profile_error(exc))
         sys.exit(2)
+    except ValueError as exc:
+        print(f"错误：{exc}")
+        sys.exit(1)
     if args.check_only:
         sys.exit(check_only_exit_code(outcome))
 

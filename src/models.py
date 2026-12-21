@@ -33,6 +33,9 @@ class Part:
     outer_polyline: dict | None = None
     # 整件就是一条椭圆 / 样条时按原样复写
     outer_curve: dict | None = None
+    # 真实边界由 ACIS REGION 恢复时的来源标记，供写出后与源 REGION 几何比对。
+    acis_curve_source: bool = False
+    acis_region_handle: str | None = None
     # 材料厚度（mm）与来源：drawing=图纸注明，default=未注明按常用值
     thickness_mm: float = 0.0
     thickness_source: str = "default"

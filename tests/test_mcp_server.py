@@ -13,6 +13,7 @@ from src.agent_contract import (
     tool_definitions_for_profile,
 )
 from src.mcp_server import MCPServer, serve_stdio
+from src.ordered_pair_nesting import OrderedPairingParameters
 from src.plugin_protocol import TOOL_DEFINITIONS
 
 
@@ -604,6 +605,106 @@ def test_tool_contract_has_output_schema_and_stable_digest():
         "minimal",
         "workflow",
     }
+
+
+def test_mcp_exposes_explicit_material_summary_choice():
+    definitions = {
+        tool["name"]: tool
+        for tool in tool_definitions_for_profile("full")
+    }
+    for name in ("stonebot_finalize_job", "stonebot_advance_until_gate"):
+        schema = definitions[name]["inputSchema"]
+        choice = schema["properties"]["include_material_summary"]
+        assert choice["type"] == "boolean"
+        assert choice["default"] is False
+        assert "include_material_summary" not in schema["required"]
+
+    contract = agent_contract("full")
+    final_gate = next(
+        gate
+        for gate in contract["workflow"]["human_gates"]
+        if gate["gate"] == "final"
+    )
+    assert final_gate["optional_deliverable_choice"] == (
+        "include_material_summary"
+    )
+    assert final_gate["requires_material_summary_choice"] is True
+    assert contract["policies"]["material_summary_default"] == "disabled"
+    assert (
+        contract["policies"]["material_summary_requires_user_request"]
+        is True
+    )
+
+
+def test_mcp_requires_numbering_decision_and_minimal_numbered_dxf():
+    definitions = {
+        tool["name"]: tool
+        for tool in tool_definitions_for_profile("full")
+    }
+    for name in (
+        "stonebot_analyze_drawing",
+        "stonebot_start_job",
+        "stonebot_generate_numbered_dxf",
+    ):
+        options = definitions[name]["inputSchema"]["properties"][
+            "numbered_dxf_options"
+        ]
+        properties = options["properties"]
+        assert properties["include_dimensions"]["default"] is False
+        assert properties["include_materials"]["default"] is False
+        assert properties["include_closure_checks"]["default"] is False
+        assert properties["preserve_original_labels"]["default"] is True
+        assert options["additionalProperties"] is False
+
+    contract = agent_contract("workflow")
+    drawing_gate = next(
+        gate
+        for gate in contract["workflow"]["human_gates"]
+        if gate["gate"] == "drawing"
+    )
+    assert drawing_gate["requires_numbering_choice_before_drawing"] is True
+    assert (
+        contract["policies"][
+            "numbering_choice_required_before_numbered_dxf"
+        ]
+        is True
+    )
+    assert contract["policies"]["numbered_dxf_default_content"] == [
+        "recognized_geometry",
+        "user_confirmed_codes",
+    ]
+    assert (
+        contract["policies"][
+            "numbered_dxf_optional_content_requires_user_request"
+        ]
+        is True
+    )
+
+
+def test_mcp_exposes_r4_ordered_pairing_parameter_override():
+    definitions = {
+        tool["name"]: tool
+        for tool in tool_definitions_for_profile("full")
+    }
+    for name in ("stonebot_start_job", "stonebot_configure_nesting"):
+        schema = definitions[name]["inputSchema"]
+        field_name = (
+            "nesting"
+            if name == "stonebot_start_job"
+            else None
+        )
+        properties = (
+            schema["properties"][field_name]["properties"]
+            if field_name
+            else schema["properties"]
+        )
+        override = properties["ordered_pairing_parameters"]
+        assert override["type"] == "object"
+        assert override["additionalProperties"] is False
+        assert set(override["properties"]) == set(
+            OrderedPairingParameters().as_dict()
+        )
+        assert "ordered_pairing_parameters" not in schema["required"]
 
 
 def test_workflow_profile_exposes_only_guided_business_tools():

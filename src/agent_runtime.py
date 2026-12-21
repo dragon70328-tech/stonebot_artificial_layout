@@ -73,6 +73,7 @@ class AgentRuntime:
         low_fill_rework: bool = False,
         low_fill_threshold: float = 0.6,
         candidate_mode: str = "bbox",
+        ordered_pairing_parameters: dict[str, Any] | None = None,
         certified: bool = False,
         object_store: ObjectStore | None = None,
         artifact_object_prefix: str | None = None,
@@ -87,6 +88,7 @@ class AgentRuntime:
         restore_session: WorkflowSession | None = None,
         use_template: bool = False,
         cold_start: bool = False,
+        numbered_dxf_options: dict[str, Any] | None = None,
     ) -> None:
         self.provider_name = provider_name
         self.dxf_path = Path(dxf_path)
@@ -147,6 +149,11 @@ class AgentRuntime:
             low_fill_rework=low_fill_rework,
             low_fill_threshold=low_fill_threshold,
             candidate_mode=candidate_mode,
+            ordered_pairing_parameters=(
+                dict(ordered_pairing_parameters)
+                if ordered_pairing_parameters is not None
+                else None
+            ),
             skip_unnumbered=skip_unnumbered,
             output_dir=self.output_dir,
             recognition_memory=self.recognition_memory,
@@ -156,6 +163,19 @@ class AgentRuntime:
             global_feedback_dir=self.global_feedback_dir,
             use_template=use_template and not cold_start,
             use_case_library=not cold_start,
+        )
+        options = dict(numbered_dxf_options or {})
+        self.context.numbered_dxf_include_dimensions = bool(
+            options.get("include_dimensions", False)
+        )
+        self.context.numbered_dxf_include_materials = bool(
+            options.get("include_materials", False)
+        )
+        self.context.numbered_dxf_include_closure_checks = bool(
+            options.get("include_closure_checks", False)
+        )
+        self.context.numbered_dxf_preserve_original_labels = bool(
+            options.get("preserve_original_labels", True)
         )
 
         self.session_id = (
@@ -204,6 +224,7 @@ class AgentRuntime:
                     str(self.dxf_path),
                     self.numbered_path,
                     skip_unnumbered=skip_unnumbered,
+                    numbered_dxf_options=options,
                 )
             )
         self.last_result: AgentLoopResult | None = None
@@ -249,6 +270,20 @@ class AgentRuntime:
                     str(self.dxf_path),
                     self.numbered_path,
                     skip_unnumbered=self.context.skip_unnumbered,
+                    numbered_dxf_options={
+                        "include_dimensions": (
+                            self.context.numbered_dxf_include_dimensions
+                        ),
+                        "include_materials": (
+                            self.context.numbered_dxf_include_materials
+                        ),
+                        "include_closure_checks": (
+                            self.context.numbered_dxf_include_closure_checks
+                        ),
+                        "preserve_original_labels": (
+                            self.context.numbered_dxf_preserve_original_labels
+                        ),
+                    },
                 )
             )
         return self.run_next()
@@ -314,6 +349,9 @@ class AgentRuntime:
                     low_fill_rework=self.context.low_fill_rework,
                     low_fill_threshold=self.context.low_fill_threshold,
                     candidate_mode=self.context.candidate_mode,
+                    ordered_pairing_parameters=(
+                        self.context.ordered_pairing_parameters
+                    ),
                 )
             )
         return self.run_next()
@@ -434,6 +472,12 @@ class AgentRuntime:
             "template_name": context.template_name,
             "nested_dxf_path": context.nested_dxf_path,
             "report_path": context.report_path,
+            "ordered_pairing_parameters": (
+                dict(context.ordered_pairing_parameters)
+                if context.ordered_pairing_parameters is not None
+                else None
+            ),
+            "optimizer_stats": dict(context.optimizer_stats),
         }
         self.session.backtrack(
             WorkflowStage.NUMBERING_CONFIRMED,
@@ -463,6 +507,7 @@ class AgentRuntime:
             low_fill_rework=context.low_fill_rework,
             low_fill_threshold=context.low_fill_threshold,
             candidate_mode=context.candidate_mode,
+            ordered_pairing_parameters=context.ordered_pairing_parameters,
         )
         if not plan:
             self._restore_after_failed_renest(snapshot, previous_stage)
@@ -503,6 +548,10 @@ class AgentRuntime:
         context.template_name = snapshot["template_name"]
         context.nested_dxf_path = snapshot["nested_dxf_path"]
         context.report_path = snapshot["report_path"]
+        context.ordered_pairing_parameters = snapshot[
+            "ordered_pairing_parameters"
+        ]
+        context.optimizer_stats = snapshot["optimizer_stats"]
         target_index = FORWARD_FLOW.index(previous_stage)
         while True:
             current_index = FORWARD_FLOW.index(self.session.stage)
@@ -582,6 +631,20 @@ class AgentRuntime:
                 str(self.dxf_path),
                 self.numbered_path,
                 skip_unnumbered=self.context.skip_unnumbered,
+                numbered_dxf_options={
+                    "include_dimensions": (
+                        self.context.numbered_dxf_include_dimensions
+                    ),
+                    "include_materials": (
+                        self.context.numbered_dxf_include_materials
+                    ),
+                    "include_closure_checks": (
+                        self.context.numbered_dxf_include_closure_checks
+                    ),
+                    "preserve_original_labels": (
+                        self.context.numbered_dxf_preserve_original_labels
+                    ),
+                },
             )
             if FORWARD_FLOW.index(tool_stages[call.tool]) >= current_index
         ]

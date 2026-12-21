@@ -245,16 +245,18 @@ def test_plugin_service_runs_drawing_to_final_artifacts(tmp_path):
     assert completed["completed"] is True
     assert Path(completed["artifacts"]["nested_dxf"]).exists()
     assert Path(completed["artifacts"]["numbered_dxf"]).exists()
-    summary_path = Path(completed["artifacts"]["material_summary"])
-    assert summary_path.exists()
-    assert summary_path.suffix.casefold() == ".xlsx"
+    assert "material_summary" not in completed["artifacts"]
     assert "report" not in completed["artifacts"]
+    assert completed["delivery"]["material_summary_requested"] is False
+    assert completed["delivery"]["material_summary_included"] is False
     assert sorted(
         path.suffix.casefold()
         for path in delivery_dir.iterdir()
-    ) == [".dxf", ".dxf", ".xlsx"]
+    ) == [".dxf", ".dxf"]
 
-    runtime, _manifest = service._runtime_and_manifest(job_id)
+    runtime, manifest = service._runtime_and_manifest(job_id)
+    assert manifest["delivery"]["material_summary_requested"] is False
+    assert manifest["delivery"]["material_summary_included"] is False
     lineage = runtime.validate_artifact_lineage()
     assert lineage["ok"] is True, lineage["errors"]
     keys = {
@@ -641,6 +643,81 @@ def _drive_to_postprocess_confirmed(service: PluginJobService) -> str:
     )
     assert validated["stage"] == "postprocess_confirmed"
     return job_id
+
+
+def test_finalize_attaches_material_summary_only_when_user_selects_it(
+    tmp_path,
+):
+    service = PluginJobService(tmp_path / "summary-data")
+    job_id = _drive_to_postprocess_confirmed(service)
+    delivery_dir = tmp_path / "summary-delivery"
+    delivery_dir.mkdir()
+    summary_name = f"{FIXTURE.stem}_材料统计.xlsx"
+    collision = delivery_dir / summary_name
+    collision.write_bytes(b"existing-user-file")
+
+    with pytest.raises(StonebotProtocolError) as exc:
+        service.finalize_job(
+            {
+                "job_id": job_id,
+                "decision": "confirm",
+                "output_directory": str(delivery_dir),
+                "include_material_summary": True,
+            }
+        )
+    assert exc.value.code == "OUTPUT_DIRECTORY_INVALID"
+    assert list(delivery_dir.iterdir()) == [collision]
+    assert collision.read_bytes() == b"existing-user-file"
+    collision.unlink()
+
+    completed = service.advance_until_gate(
+        {
+            "job_id": job_id,
+            "gate": "final",
+            "decision": "confirm",
+            "output_directory": str(delivery_dir),
+            "include_material_summary": True,
+        }
+    )
+
+    assert completed["stage"] == "completed"
+    summary_path = Path(completed["artifacts"]["material_summary"])
+    assert summary_path.is_file()
+    assert summary_path.suffix.casefold() == ".xlsx"
+    assert completed["delivery"]["material_summary_requested"] is True
+    assert completed["delivery"]["material_summary_included"] is True
+    assert sorted(
+        path.suffix.casefold()
+        for path in delivery_dir.iterdir()
+    ) == [".dxf", ".dxf", ".xlsx"]
+
+    _runtime, manifest = service._runtime_and_manifest(job_id)
+    assert manifest["delivery"]["material_summary_requested"] is True
+    assert manifest["delivery"]["material_summary_included"] is True
+    assert manifest["delivery"]["file_names"] == [
+        Path(completed["artifacts"]["numbered_dxf"]).name,
+        Path(completed["artifacts"]["nested_dxf"]).name,
+        summary_path.name,
+    ]
+
+
+def test_finalize_rejects_non_boolean_material_summary_choice(tmp_path):
+    service = PluginJobService(tmp_path / "invalid-choice-data")
+    delivery_dir = tmp_path / "invalid-choice-delivery"
+    delivery_dir.mkdir()
+
+    with pytest.raises(StonebotProtocolError) as exc:
+        service.finalize_job(
+            {
+                "job_id": "unused-job",
+                "decision": "confirm",
+                "output_directory": str(delivery_dir),
+                "include_material_summary": "true",
+            }
+        )
+
+    assert exc.value.code == "INVALID_ARGUMENTS"
+    assert list(delivery_dir.iterdir()) == []
 
 
 def test_plugin_service_rollback_nesting_restores_validated_revision(

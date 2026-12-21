@@ -173,6 +173,13 @@ def build_nesting_notes(
             f" | beam={bool(optimizer.get('beam', True))}"
             f" | compress={bool(optimizer.get('compress', True))}"
         )
+        ordered_parameters = optimizer.get("ordered_pairing_parameters")
+        if isinstance(ordered_parameters, dict) and ordered_parameters:
+            rendered = ", ".join(
+                f"{name}={_num(ordered_parameters[name])}"
+                for name in sorted(ordered_parameters)
+            )
+            lines.append(f"有序配对参数: {rendered}")
         if optimizer.get("uniform_sheet_mode"):
             lines.append(
                 "定板数均衡模式: "

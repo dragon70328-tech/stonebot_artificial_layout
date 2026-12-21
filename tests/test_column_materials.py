@@ -160,7 +160,13 @@ def test_numbered_dxf_writes_part_material_and_header_labels(tmp_path):
     ]
 
     output = tmp_path / "numbered_material.dxf"
-    write_numbered_parts_dxf(parts, str(output), material_headers=headers)
+    write_numbered_parts_dxf(
+        parts,
+        str(output),
+        material_headers=headers,
+        include_materials=True,
+        include_dimensions=True,
+    )
 
     written = ezdxf.readfile(output)
     tags = [

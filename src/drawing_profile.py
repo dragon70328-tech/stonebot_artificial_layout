@@ -25,6 +25,7 @@ from shapely.strtree import STRtree
 
 from .entity_classifier import classify_candidates
 from .recognition_memory import recognition_memory_hints
+from .acis_regions import attach_acis_region_curves
 from .dxf_reader import (
     _build_part_hierarchy,
     _entity_to_polygon,
@@ -85,12 +86,18 @@ class DrawingProfile:
     bbox_overlap_threshold: float = 0.5
     build_hierarchy: bool = True
     conflict_resolution: str = "random"
+    # 某些图纸用连字符区分独立异形件与重复箱号件，如 01B6 与 01B-6。
+    # 开启后只清理空白，不插入/删除连字符，也不改变大小写。
+    preserve_raw_label: bool = False
     closed_tolerance: float = 0.01
     exclude_entity_types: list[str] = field(default_factory=list)
     exclude_entity_handles: list[str] = field(default_factory=list)
     # 项目画像默认保持历史行为；块结构图纸显式开启后才展开 INSERT。
     # 无画像的通用 read_dxf 路径始终展开块引用。
     expand_insert_blocks: bool = False
+    # CAD 同时保留开放直线近似与 ACIS REGION 时，显式指定哪些 REGION 图层
+    # 承载真实闭曲线外轮廓；匹配后以圆弧/真实边界替换开放折线。
+    acis_region_layers: list[str] = field(default_factory=list)
     # 按 ACI 颜色排除"标注/示意线"：如磨边示意线（M_LINE 颜色 2）、X5_LINE 颜色 6、
     # R_LINE 颜色 3。雪花白洗手台就是靠颜色区分"零件外框（BYLAYER 7）"与
     # "磨边/示意线"——不排除时，示意线与外框相交的角落会被当成缺口（立板两端
@@ -541,6 +548,8 @@ def _profile_panel_layers(profile: DrawingProfile) -> set[str]:
 
 def _normalize_label(text: str, profile: DrawingProfile) -> str:
     raw = " ".join(text.strip().split())
+    if profile.preserve_raw_label:
+        return raw
     value = raw.upper()
     match = profile.compiled_label_pattern().match(value)
     if match:
@@ -2012,11 +2021,65 @@ def _overlap_ratio(polygon: Polygon, box: Polygon | None) -> float:
     return polygon.intersection(box).area / box.area
 
 
+def _text_anchor_point(text: dict[str, Any]) -> tuple[float, float]:
+    """Return the visual label centre when a text box is available."""
+    box = text.get("box")
+    if box is not None and not getattr(box, "is_empty", True):
+        centroid = box.centroid
+        return float(centroid.x), float(centroid.y)
+    point = text.get("point") or (0.0, 0.0)
+    return float(point[0]), float(point[1])
+
+
+def _assign_texts_by_nearest_centroid(
+    panels: list[dict[str, Any]],
+    texts: list[dict[str, Any]],
+    profile: DrawingProfile,
+) -> tuple[dict[int, list[int]], set[int]]:
+    """Assign labels one-to-one by visual label centre to panel centroid.
+
+    Adjacent parts can carry both labels numerically inside the larger panel.
+    A global nearest-centroid pass resolves those conflicts deterministically
+    without giving geometric containment an unconditional priority.
+    """
+    assignments: dict[int, list[int]] = {
+        panel["index"]: [] for panel in panels
+    }
+    matched_texts: set[int] = set()
+    radius = float(profile.number_fallback_radius or 0.0)
+    if radius <= 0:
+        return assignments, matched_texts
+
+    candidates: list[tuple[float, int, int]] = []
+    for panel in panels:
+        centroid = panel["centroid"]
+        for text_index, text in enumerate(texts):
+            anchor_x, anchor_y = _text_anchor_point(text)
+            distance = math.hypot(
+                float(centroid.x) - anchor_x,
+                float(centroid.y) - anchor_y,
+            )
+            if distance <= radius:
+                candidates.append(
+                    (distance, int(panel["index"]), text_index)
+                )
+
+    for _distance, panel_index, text_index in sorted(candidates):
+        if assignments[panel_index] or text_index in matched_texts:
+            continue
+        assignments[panel_index].append(text_index)
+        matched_texts.add(text_index)
+    return assignments, matched_texts
+
+
 def _assign_texts_to_panels(
     panels: list[dict[str, Any]],
     texts: list[dict[str, Any]],
     profile: DrawingProfile,
 ) -> tuple[dict[int, list[int]], set[int]]:
+    if profile.conflict_resolution == "nearest_centroid":
+        return _assign_texts_by_nearest_centroid(panels, texts, profile)
+
     assignments: dict[int, list[int]] = {
         panel["index"]: [] for panel in panels
     }
@@ -2457,6 +2520,12 @@ def read_dxf_with_profile(
         doc,
         expand_insert_blocks=profile.expand_insert_blocks,
     )
+    if profile.acis_region_layers:
+        attach_acis_region_curves(
+            parts_data,
+            doc,
+            region_layers=profile.acis_region_layers,
+        )
     from src.material_thickness import attach_thickness
 
     attach_thickness(parts_data, doc)

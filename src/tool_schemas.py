@@ -117,8 +117,17 @@ TOOL_SPECS: dict[str, ToolSpec] = {
         name="write_numbered_dxf",
         stage=WorkflowStage.AUDITED,
         advances_to=None,
-        description="Write the numbered in-place check DXF.",
-        fields={"path": "string"},
+        description=(
+            "Write the minimal original-position DXF with recognized geometry "
+            "and user-confirmed codes; annotations are opt-in."
+        ),
+        fields={
+            "path": "string",
+            "include_dimensions": "boolean",
+            "include_materials": "boolean",
+            "include_closure_checks": "boolean",
+            "preserve_original_labels": "boolean",
+        },
         required=("path",),
         production_write=False,
     ),
@@ -152,6 +161,7 @@ TOOL_SPECS: dict[str, ToolSpec] = {
             "quick": "boolean",
             "certified": "boolean",
             "pairing": "boolean",
+            "ordered_pairing_parameters": "object",
             "beam": "boolean",
             "beam_width": "number",
             "compress": "boolean",

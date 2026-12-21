@@ -86,8 +86,8 @@ def test_numbered_parts_dxf_groups_are_not_empty(tmp_path):
     write_numbered_parts_dxf(parts, str(output))
 
     groups = _group_sizes(ezdxf.readfile(output))
-    # 轮廓 + 编号 + 水平尺寸 + 垂直尺寸（默认材料/厚度注释另行增加）。
-    assert groups == {"PART_P-0001": 5, "PART_P-0002": 5}
+    # 默认只含几何轮廓/孔洞与原始编码，不含材料、尺寸或闭合提示。
+    assert groups == {"PART_P-0001": 3, "PART_P-0002": 3}
 
 
 def test_nested_dxf_border_defaults_to_sheet_size(tmp_path):
@@ -169,3 +169,53 @@ def test_list_nesting_dxf_uses_configurable_block_gap(tmp_path):
         and len(list(entity.get_points("xy"))) >= 4
     )
     assert origins[:2] == [0.0, 1250.0]
+    labels = sorted(
+        entity.dxf.text
+        for entity in ezdxf.readfile(output).modelspace()
+        if entity.dxftype() == "TEXT"
+        and entity.dxf.layer == "SHEET_BORDER"
+        and entity.dxf.text.startswith("ST-")
+    )
+    assert labels == ["ST-1-01", "ST-1-02"]
+
+
+def test_list_nesting_sheet_labels_advance_by_grouped_sheet_count(tmp_path):
+    repeated = Sheet(
+        index=1,
+        width=1000,
+        height=800,
+        thickness=20,
+        parts=[_part(1, "P-0001")],
+    )
+    distinct = Sheet(
+        index=3,
+        width=1200,
+        height=800,
+        thickness=20,
+        parts=[_part(2, "P-0002", x=500)],
+    )
+    result = NestingResult(
+        sheets=[repeated, repeated, distinct],
+        unit="metric",
+        total_parts=3,
+        total_sheets=3,
+        total_part_area=repeated.parts[0].area * 2 + distinct.parts[0].area,
+        total_sheet_area=repeated.total_area * 2 + distinct.total_area,
+    )
+    output = tmp_path / "list_sequences.dxf"
+
+    write_list_nesting_dxf([("ST-104", [], result)], str(output))
+
+    doc = ezdxf.readfile(output)
+    labels = sorted(
+        entity.dxf.text
+        for entity in doc.modelspace()
+        if entity.dxftype() == "TEXT"
+        and entity.dxf.layer == "SHEET_BORDER"
+    )
+    assert labels == [
+        "ST-104-01",
+        "ST-104-03",
+        "数量 x 1",
+        "数量 x 2",
+    ]

@@ -31,6 +31,7 @@
   const ARTIFACT_LABELS = {
     numbered_dxf: "编号原位DXF",
     nested_dxf: "排板DXF",
+    material_summary: "材料统计表",
     report: "排板报告",
     check: "编号检查",
     textured_dxf: "纹理原位DXF",
@@ -122,7 +123,7 @@
       };
     }
     if (status.stage === "completed") {
-      return { type: "complete", text: "任务已完成", hint: "可下载排板 DXF 与报告，或回看减板" };
+      return { type: "complete", text: "任务已完成", hint: "可下载原位 DXF 与排板 DXF，或回看减板" };
     }
     if (status.stage === "cancelled") {
       return { type: "cancelled", text: "任务已取消", hint: "如需重做，请新建会话并重新上传 DXF" };

@@ -413,6 +413,7 @@ class JobManager:
             low_fill_rework=request.low_fill_rework,
             low_fill_threshold=request.low_fill_threshold,
             candidate_mode=request.candidate_mode,
+            ordered_pairing_parameters=request.ordered_pairing_parameters,
             object_store=self.object_store,
             artifact_object_prefix=f"jobs/{job_id}/artifacts",
             session_store=self._session_store_for(request),
@@ -2482,6 +2483,9 @@ def confirm_job(
                         "decision": request.decision,
                         "output_directory": request.output_directory,
                         "overwrite": request.overwrite,
+                        "include_material_summary": (
+                            request.include_material_summary
+                        ),
                     }
                 )
             else:

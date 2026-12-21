@@ -78,6 +78,15 @@ def _encode_part(part: Part) -> dict[str, Any]:
         "outer_shape": _encode(part.outer_shape),
         "outer_arcs": _encode(part.outer_arcs),
         "hole_shapes": _encode(part.hole_shapes),
+        "outer_polyline": _encode(part.outer_polyline),
+        "outer_curve": _encode(part.outer_curve),
+        "source_outer_polygon": _encode(part.source_outer_polygon),
+        "placement_rot": float(part.placement_rot or 0.0),
+        "allowed_rotations": _encode(part.allowed_rotations),
+        "thickness_mm": float(part.thickness_mm or 0.0),
+        "thickness_source": part.thickness_source,
+        "acis_curve_source": bool(part.acis_curve_source),
+        "acis_region_handle": part.acis_region_handle,
     }
 
 
@@ -101,6 +110,24 @@ def _decode_part(payload: dict[str, Any]) -> Part:
         outer_shape=_decode(payload.get("outer_shape")),
         outer_arcs=_decode(payload.get("outer_arcs") or []),
         hole_shapes=_decode(payload.get("hole_shapes") or []),
+        outer_polyline=_decode(payload.get("outer_polyline")),
+        outer_curve=_decode(payload.get("outer_curve")),
+        source_outer_polygon=_decode(
+            payload.get("source_outer_polygon")
+        ),
+        placement_rot=float(payload.get("placement_rot", 0.0) or 0.0),
+        allowed_rotations=(
+            tuple(
+                float(value)
+                for value in payload["allowed_rotations"]
+            )
+            if payload.get("allowed_rotations") is not None
+            else None
+        ),
+        thickness_mm=float(payload.get("thickness_mm", 0.0) or 0.0),
+        thickness_source=str(payload.get("thickness_source") or "default"),
+        acis_curve_source=bool(payload.get("acis_curve_source", False)),
+        acis_region_handle=payload.get("acis_region_handle"),
     )
 
 
@@ -224,6 +251,10 @@ def context_snapshot(context: JobContext) -> dict[str, Any]:
         "manufacturing_metrics": _encode(
             context.manufacturing_metrics
         ),
+        "ordered_pairing_parameters": _encode(
+            context.ordered_pairing_parameters
+        ),
+        "optimizer_stats": _encode(context.optimizer_stats),
         "validation_errors": list(context.validation_errors),
         "kerf_metrics": _encode(context.kerf_metrics),
         "correction_revision": context.correction_revision,
@@ -357,6 +388,13 @@ def restore_context_snapshot(
     context.template_result = bool(payload.get("template_result", False))
     context.manufacturing_metrics = _decode(
         payload.get("manufacturing_metrics") or {}
+    )
+    if "ordered_pairing_parameters" in payload:
+        context.ordered_pairing_parameters = _decode(
+            payload.get("ordered_pairing_parameters")
+        )
+    context.optimizer_stats = _decode(
+        payload.get("optimizer_stats") or {}
     )
     context.validation_errors = list(
         payload.get("validation_errors") or []

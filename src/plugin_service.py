@@ -319,6 +319,31 @@ class PluginJobService:
             )
 
         dxf_path = dxf_path.resolve()
+        raw_numbered_options = args.get("numbered_dxf_options") or {}
+        if not isinstance(raw_numbered_options, dict):
+            raise StonebotProtocolError(
+                "INVALID_ARGUMENTS",
+                "numbered_dxf_options 必须是 JSON 对象。",
+            )
+        numbered_options = {
+            "include_dimensions": raw_numbered_options.get(
+                "include_dimensions", False
+            ),
+            "include_materials": raw_numbered_options.get(
+                "include_materials", False
+            ),
+            "include_closure_checks": raw_numbered_options.get(
+                "include_closure_checks", False
+            ),
+            "preserve_original_labels": raw_numbered_options.get(
+                "preserve_original_labels", True
+            ),
+        }
+        if any(not isinstance(value, bool) for value in numbered_options.values()):
+            raise StonebotProtocolError(
+                "INVALID_ARGUMENTS",
+                "numbered_dxf_options 的所有开关必须是布尔值。",
+            )
         tenant_id = str(args.get("tenant_id") or "default")
         project_id = str(args.get("project_id") or dxf_path.stem)
         safe_tenant = _safe_id(tenant_id, "default")
@@ -399,6 +424,7 @@ class PluginJobService:
                 "skip_unnumbered": bool(args.get("skip_unnumbered", False)),
                 "cold_start": bool(args.get("cold_start", False)),
                 "use_template": bool(args.get("use_template", False)),
+                "numbered_dxf_options": numbered_options,
             },
             "rules": self.rule_registry.snapshot_for(rule_binding),
             "nesting": None,
@@ -480,6 +506,7 @@ class PluginJobService:
                 "project_id",
                 "cold_start",
                 "use_template",
+                "numbered_dxf_options",
             )
             if key in args
         }
@@ -526,6 +553,7 @@ class PluginJobService:
                 "tenant_id",
                 "project_id",
                 "cold_start",
+                "numbered_dxf_options",
             )
             if key in args
         }
@@ -1616,6 +1644,15 @@ class PluginJobService:
 
     def finalize_job(self, args: dict[str, Any]) -> dict[str, Any]:
         job_id = self._require_job_id(args)
+        include_material_summary = args.get(
+            "include_material_summary",
+            False,
+        )
+        if not isinstance(include_material_summary, bool):
+            raise StonebotProtocolError(
+                "INVALID_ARGUMENTS",
+                "include_material_summary 必须是布尔值 true 或 false。",
+            )
         runtime, manifest = self._runtime_and_manifest(job_id)
         output_directory = str(
             args.get("output_directory") or ""
@@ -1639,7 +1676,8 @@ class PluginJobService:
                 for source in delivery_sources
                 if source
             ]
-            candidate_targets.append(target_dir / summary_name)
+            if include_material_summary:
+                candidate_targets.append(target_dir / summary_name)
             collisions = [
                 str(path)
                 for path in candidate_targets
@@ -1742,17 +1780,21 @@ class PluginJobService:
                     "subscription": authorization.subscription,
                     "error": str(exc),
                 }
-        try:
-            from src.material_summary import write_material_summary_xlsx
+        delivered["material_summary_requested"] = include_material_summary
+        delivered["material_summary_included"] = False
+        if include_material_summary:
+            try:
+                from src.material_summary import write_material_summary_xlsx
 
-            summary_path = write_material_summary_xlsx(
-                runtime.context.parts,
-                target_dir / summary_name,
-            )
-            delivered["artifacts"]["material_summary"] = str(summary_path)
-            delivered["file_names"].append(summary_path.name)
-        except Exception as exc:  # noqa: BLE001 - 统计表失败不阻断 DXF 交付
-            delivered["material_summary_error"] = str(exc)
+                summary_path = write_material_summary_xlsx(
+                    runtime.context.parts,
+                    target_dir / summary_name,
+                )
+                delivered["artifacts"]["material_summary"] = str(summary_path)
+                delivered["file_names"].append(summary_path.name)
+                delivered["material_summary_included"] = True
+            except Exception as exc:  # noqa: BLE001 - 统计表失败不阻断 DXF 交付
+                delivered["material_summary_error"] = str(exc)
         manifest["delivery"] = {
             **delivered,
             "delivered_at": _utc_now(),
@@ -2164,6 +2206,10 @@ class PluginJobService:
                 "decision": args.get("decision"),
                 "output_directory": args.get("output_directory"),
                 "overwrite": args.get("overwrite", False),
+                "include_material_summary": args.get(
+                    "include_material_summary",
+                    False,
+                ),
             }
         )
 
@@ -2378,6 +2424,7 @@ class PluginJobService:
             "artifacts": public_artifacts,
             "session_artifacts": public_artifacts,
             "numbered_delivery": numbered_delivery or None,
+            "delivery": manifest.get("delivery") or None,
             "rule_binding": (manifest.get("rules") or {}).get("binding"),
             "next_actions": (
                 []
@@ -2923,6 +2970,9 @@ class PluginJobService:
             candidate_mode=str(
                 (config or {}).get("candidate_mode", "bbox")
             ),
+            ordered_pairing_parameters=(
+                (config or {}).get("ordered_pairing_parameters")
+            ),
             output_dir=output_dir,
             tenant_id=tenant_id,
             project_id=project_id,
@@ -2943,6 +2993,7 @@ class PluginJobService:
             restore_session=restore_session,
             use_template=bool(initial.get("use_template", False)),
             cold_start=bool(initial.get("cold_start", False)),
+            numbered_dxf_options=initial.get("numbered_dxf_options") or {},
         )
         runtime.context.strict_numbering = bool(manifest.get("rules"))
         if config:
@@ -3055,6 +3106,11 @@ class PluginJobService:
         )
         runtime.context.candidate_mode = str(
             config.get("candidate_mode", "bbox")
+        )
+        runtime.context.ordered_pairing_parameters = (
+            dict(config["ordered_pairing_parameters"])
+            if config.get("ordered_pairing_parameters") is not None
+            else None
         )
         runtime.context.uniform_sheet_mode = config.get(
             "uniform_sheet_mode"
@@ -3386,6 +3442,12 @@ class PluginJobService:
                 "audit_issue_severity": issue_counts,
             },
             "nesting": snapshot.get("nesting"),
+            "ordered_pairing_parameters": (
+                (snapshot.get("optimizer") or {}).get(
+                    "ordered_pairing_parameters"
+                )
+            ),
+            "optimizer_stats": snapshot.get("optimizer_stats") or {},
             "correction_revision": runtime.context.correction_revision,
             "confirmed_drawing": snapshot.get("confirmed_drawing"),
             "nesting_revisions": snapshot.get("nesting_revisions"),
@@ -3486,6 +3548,7 @@ class PluginJobService:
             "artifacts": public_artifacts,
             "session_artifacts": public_artifacts,
             "numbered_delivery": numbered_delivery or None,
+            "delivery": delivery or None,
             "rule_binding": (manifest.get("rules") or {}).get("binding"),
             "next_actions": (
                 []

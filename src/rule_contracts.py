@@ -60,9 +60,10 @@ class NumberedDxfPolicy(Contract):
 
     output_mode: Literal["clean_recognized_redraw"]
     retained_content: list[str] = Field(min_length=1)
+    optional_content: list[str] = Field(default_factory=list)
     excluded_content: list[str] = Field(min_length=1)
     preserve_part_coordinates: Literal[True]
-    regenerate_part_dimensions: Literal[True]
+    regenerate_part_dimensions: bool
     dimension_style_source: Literal["source_drawing"]
     review_only_not_for_production: Literal[True]
 
@@ -73,6 +74,14 @@ class NumberedDxfPolicy(Contract):
             raise ValueError(
                 "numbered_dxf retained/excluded content overlap: "
                 + ", ".join(sorted(overlap))
+            )
+        optional_overlap = set(self.optional_content) & set(
+            self.excluded_content
+        )
+        if optional_overlap:
+            raise ValueError(
+                "numbered_dxf optional/excluded content overlap: "
+                + ", ".join(sorted(optional_overlap))
             )
         return self
 
@@ -119,6 +128,10 @@ class NumberingPolicy(Contract):
     supported_modes: list[str] = Field(min_length=1)
     unmatched_behavior: Literal["ask_and_block"]
     auto_number_without_instruction: Literal[False]
+    explicit_choice_before_numbered_dxf: bool = False
+    original_codes_behavior: Literal[
+        "ask_user", "use_original", "unspecified"
+    ] = "unspecified"
 
 
 class CadOutputPolicy(Contract):
@@ -128,6 +141,82 @@ class CadOutputPolicy(Contract):
     dimension_format_inheritance: Literal["source_drawing"]
     require_recover_validation: Literal[True]
     require_declared_units: Literal[True]
+
+
+class AcisRegionCurvePolicy(Contract):
+    """Mandatory comparison against authoritative source ACIS REGION curves."""
+
+    enabled_when_profile_configures_region_layers: Literal[True]
+    require_one_to_one_region_part_match: Literal[True]
+    compare_before_drawing: Literal[True]
+    compare_after_drawing: Literal[True]
+    compared_geometry: list[str] = Field(min_length=1)
+    forbid_straight_chord_substitution: Literal[True]
+    require_true_arc_entities: Literal[True]
+    quantity_or_closure_only_pass_allowed: Literal[False]
+    max_boundary_deviation_mm: float = Field(gt=0)
+    max_relative_area_error: float = Field(gt=0, lt=1)
+    max_arc_center_error_mm: float = Field(gt=0)
+    max_arc_radius_error_mm: float = Field(gt=0)
+    max_arc_angle_error_deg: float = Field(gt=0)
+    on_failure: Literal["fail_closed_block_output"]
+
+
+class SourceGeometryFidelityPolicy(Contract):
+    acis_region_curves: AcisRegionCurvePolicy
+
+
+class ModuleNestingParameterPolicy(Contract):
+    """Tunable defaults; explicit task values override and must be recorded."""
+
+    configurable: Literal[True]
+    override_channel: Literal["ordered_pairing_parameters"]
+    override_precedence: Literal["task_explicit_over_rule_default"]
+    record_effective_values: Literal[True]
+    reject_unknown_or_invalid: Literal[True]
+    small_area_ratio: float = Field(gt=0, lt=1)
+    complementary_min_fill: float = Field(gt=0, le=1)
+    complementary_min_fill_gain: float = Field(ge=0, lt=1)
+    complementary_min_saving_mm2: float = Field(ge=0)
+    complementary_min_saving_ratio: float = Field(gt=0, lt=1)
+    complementary_min_contact_mm: float = Field(ge=0)
+    complementary_min_contact_ratio: float = Field(gt=0, le=1)
+    complementary_edge_match_tolerance_mm: float = Field(gt=0)
+
+
+class ModuleNestingPolicy(Contract):
+    """Durable business order for homogeneous grouping and remainder pairing."""
+
+    policy_id: Literal["orderly_complementary_pairing_v1"]
+    homogeneous_pairs_first: Literal[True]
+    protect_complete_homogeneous_pairs: Literal[True]
+    complementary_candidate_scope: Literal[
+        "non_repeated_and_odd_leftovers_only"
+    ]
+    lock_one_orientation_per_repeated_family: Literal[True]
+    placement_tiers: list[str] = Field(min_length=1)
+    candidate_acceptance_order: list[str] = Field(min_length=1)
+    reject_if_sheet_count_increases: Literal[True]
+    reject_if_homogeneous_orientation_breaks: Literal[True]
+    parameters: ModuleNestingParameterPolicy
+
+
+class SheetAnnotationPolicy(Contract):
+    enabled: Literal[True]
+    layer: Literal["SHEET_BORDER"]
+    label_format: Literal["{material_code}-{material_sequence:02d}"]
+    sequence_scope: Literal["per_material"]
+    separator: Literal["-"]
+    sequence_digits: Literal[2]
+    fallback_material_code: Literal["NA"]
+
+
+class TextRenderingPolicy(Contract):
+    encoding: Literal["utf-8"]
+    chinese_font_file: Literal["simhei.ttf"]
+    chinese_font_family: Literal["SimHei"]
+    require_extended_font_data: Literal[True]
+    forbid_unverified_ascii_fallback: Literal[True]
 
 
 class FixedSheetUniformPolicy(Contract):
@@ -168,6 +257,10 @@ class RuleVersion(Contract):
     required_nesting_parameters: RequiredNestingParametersPolicy
     numbering: NumberingPolicy
     cad_output: CadOutputPolicy
+    source_geometry_fidelity: SourceGeometryFidelityPolicy | None = None
+    module_nesting_policy: ModuleNestingPolicy | None = None
+    sheet_annotation_policy: SheetAnnotationPolicy | None = None
+    text_rendering_policy: TextRenderingPolicy | None = None
     strategy_policies: list[StrategyPolicyRule] = Field(min_length=1)
     fixed_sheet_uniform: FixedSheetUniformPolicy
     governance: RuleGovernancePolicy

@@ -42,6 +42,10 @@ StoneBot 是业务事实的唯一来源。你不能自己计算几何结果，�
    是否启用；启用时同时收集锯片直径、下切额外量和安全余量。缺少任何一项时
    只问缺失项，不擅自推断或补默认值。例如用户说“按桥切机排”时，仍要确认
    大板尺寸、刀缝、让尺口径和圆盘锯启停。
+   在任何会写出原位 DXF 的工具调用前，还必须询问用户采用何种编码方式；若图中
+   已有原始编码，必须明确询问“沿用原始编码”还是“修改编码”，未得到用户明确
+   答复前不得出图。原位 DXF 默认只含识别几何和用户确认的编码；尺寸、材料/厚度、
+   闭合提示与说明文字只有用户明确要求时才通过 `numbered_dxf_options` 加入。
 2. 调用一次：
 
    ```text
@@ -60,7 +64,8 @@ StoneBot 是业务事实的唯一来源。你不能自己计算几何结果，�
        usable_includes_oversize=false,
        circular_saw_enabled=false,
        ...
-     }
+     },
+     numbered_dxf_options={...}  # 仅用户要求时加入附加内容
    )
    ```
 
@@ -77,19 +82,22 @@ StoneBot 是业务事实的唯一来源。你不能自己计算几何结果，�
 5. 排板完成后汇报大板张数、出材率、校验错误和当前阶段。再次等待用户确认板数。
 6. 用户确认排板后再次调用 `stonebot_advance_until_gate`，同样省略 `gate`。
    到达最终交付门后，先调用 `stonebot_choose_output_directory`，等待用户在原生
-   目录选择器中选择保存目录；取消选择就停止。
+   目录选择器中选择保存目录；取消选择就停止。同时明确询问用户是否随附材料
+   统计 Excel；用户未明确选择时不随附。
 7. 用户确认最终交付后调用：
 
    ```text
    stonebot_advance_until_gate(
      job_id=...,
      decision="confirm",
-     output_directory="用户刚刚选择的精确目录"
+     output_directory="用户刚刚选择的精确目录",
+     include_material_summary=用户是否明确选择随附
    )
    ```
 
-   默认交付原位 DXF、排板 DXF 和随附材料统计表。不得主动生成 Word 报告或
-   纹理包。
+   默认只交付原位 DXF 和排板 DXF。仅当用户明确选择随附材料统计时才将
+   `include_material_summary` 设为 `true`，不要自行替用户决定。不得主动生成
+   Word 报告或纹理包。
 
 ## 三、RIVA / 规格组提取
 

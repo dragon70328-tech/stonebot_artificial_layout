@@ -122,7 +122,12 @@ def test_start_job_and_automatic_gate_advance_complete_one_fixed_workflow(
     assert completed["next_action"] == "stonebot_job_status"
     assert Path(completed["artifacts"]["numbered_dxf"]).is_file()
     assert Path(completed["artifacts"]["nested_dxf"]).is_file()
+    assert "material_summary" not in completed["artifacts"]
     assert "report" not in completed["artifacts"]
+    assert sorted(path.suffix.casefold() for path in delivery.iterdir()) == [
+        ".dxf",
+        ".dxf",
+    ]
 
 
 def test_start_job_rejects_invalid_config_before_creating_job(tmp_path):
@@ -265,6 +270,16 @@ def test_generate_numbered_dxf_uses_picker_without_nesting_parameters(
     assert result["source_sha256"] == source_digest
     assert hashlib.sha256(FIXTURE.read_bytes()).hexdigest() == source_digest
     assert titles == ["选择 StoneBot 原位编号 DXF 的保存文件夹"]
+    import ezdxf
+
+    written = ezdxf.readfile(artifact)
+    entity_layers = {
+        entity.dxf.layer for entity in written.modelspace()
+    }
+    assert entity_layers == {"OUTER", "HOLES", "NUMBERS"}
+    assert {"MATERIALS", "DIMENSIONS", "CHECK_CLOSURE"}.isdisjoint(
+        {layer.dxf.name for layer in written.layers}
+    )
 
     runtime, manifest = service._runtime_and_manifest(result["job_id"])
     assert runtime.context.result is None
@@ -299,6 +314,40 @@ def test_generate_numbered_dxf_uses_picker_without_nesting_parameters(
     assert stored is not None
     assert stored["completed"] is True
     assert stored["confirmation_required"] is False
+
+
+def test_generate_numbered_dxf_adds_annotations_only_when_requested(
+    tmp_path,
+):
+    selected = tmp_path / "annotated-selection"
+    selected.mkdir()
+    service = PluginJobService(tmp_path / "annotated-data")
+
+    result = service.generate_numbered_dxf(
+        {
+            "dxf_path": str(FIXTURE),
+            "output_directory": str(selected),
+            "numbered_dxf_options": {
+                "include_dimensions": True,
+                "include_materials": True,
+                "include_closure_checks": True,
+                "preserve_original_labels": True,
+            },
+        }
+    )
+
+    assert result["ok"] is True
+    import ezdxf
+
+    written = ezdxf.readfile(result["artifacts"]["numbered_dxf"])
+    entity_layers = {
+        entity.dxf.layer for entity in written.modelspace()
+    }
+    assert {"OUTER", "HOLES", "NUMBERS", "DIMENSIONS"} <= (
+        entity_layers
+    )
+    assert "MATERIALS" not in entity_layers
+    assert "CHECK_CLOSURE" in {layer.dxf.name for layer in written.layers}
 
 
 def test_generate_numbered_dxf_cancel_and_collision_are_structured(

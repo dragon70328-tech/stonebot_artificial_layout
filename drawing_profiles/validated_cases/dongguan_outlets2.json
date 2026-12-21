@@ -27,12 +27,12 @@
   "expected_counts": {
     "panels": 1109,
     "holes": 0,
-    "numbers": 93
+    "numbers": 98
   },
   "known_deltas": {
     "numbers": {
       "actual": 1109,
-      "reason": "历史 93 是早期唯一材料/形状编号口径；2026-09-19 编号修正工作日志已确认 1109 个面板均获得原编号。当前门禁按已匹配 original_number 的面板数统计。"
+      "reason": "98 是保留原始编码后的唯一材料/形状编码数；2026-09-19 编号修正工作日志已确认 1109 个面板均获得原编号。当前件数门禁按已匹配 original_number 的面板数统计。"
     }
   },
   "audit_ignore_rules": [

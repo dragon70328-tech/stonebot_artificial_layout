@@ -73,8 +73,12 @@ stonebot_start_job
   -> stonebot_advance_until_gate（省略 gate，由服务端推断）
   -> nesting gate：用户确认
   -> stonebot_choose_output_directory
-  -> stonebot_advance_until_gate（final）
+  -> 询问用户是否随附材料统计
+  -> stonebot_advance_until_gate（final，include_material_summary=用户选择）
 ```
+
+默认只交付原位 DXF 和排板 DXF；只有用户明确选择随附材料统计 Excel 时，
+最终门才传 `include_material_summary=true`。
 
 仅生成原位编号 DXF（不排板）：
 

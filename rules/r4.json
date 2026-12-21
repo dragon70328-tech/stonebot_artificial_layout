@@ -1,0 +1,319 @@
+{
+  "schema_version": "0.1.0",
+  "ruleset_id": "stonebot-core",
+  "version": "r4",
+  "status": "active",
+  "scope": "system",
+  "title": "StoneBot R4 有序互补排板、大板材料标识与中文输出规则",
+  "description": "在 R3 最小原位图和 ACIS REGION 几何保真规则之上，固化同形先成组、余件再互补配对的业务顺序，大板材料编码标题和中文 TrueType 输出契约；可变数值仅固化默认值，显式任务配置优先并记录实际生效值。",
+  "effective_date": "2026-12-21",
+  "numbered_dxf": {
+    "output_mode": "clean_recognized_redraw",
+    "retained_content": [
+      "recognized_geometry",
+      "user_confirmed_codes"
+    ],
+    "optional_content": [
+      "notes",
+      "dimensions",
+      "materials_and_thickness",
+      "closure_checks"
+    ],
+    "excluded_content": [
+      "source_old_labels",
+      "source_annotation_text",
+      "auxiliary_lines",
+      "auxiliary_drawings",
+      "detail_drawings",
+      "unrecognized_geometry"
+    ],
+    "preserve_part_coordinates": true,
+    "regenerate_part_dimensions": false,
+    "dimension_style_source": "source_drawing",
+    "review_only_not_for_production": true
+  },
+  "delivery": {
+    "default_artifacts": [
+      "numbered_dxf",
+      "nested_dxf"
+    ],
+    "on_demand_artifacts": [
+      "material_summary",
+      "cut_list",
+      "word_report",
+      "other_formats"
+    ],
+    "generate_on_demand_only": true,
+    "require_user_selected_directory": true
+  },
+  "nesting_notes": {
+    "enabled": true,
+    "layer": "NOTES",
+    "required_fields": [
+      "sheet_count",
+      "part_count",
+      "rule_binding",
+      "process_parameters"
+    ],
+    "non_overlap_required": true
+  },
+  "required_nesting_parameters": {
+    "required_fields": [
+      "width_mm",
+      "height_mm",
+      "thickness_mm",
+      "process",
+      "kerf_mm",
+      "rotation_degrees",
+      "free_rotation",
+      "oversize_width_mm",
+      "oversize_height_mm",
+      "usable_includes_oversize"
+    ],
+    "explicit_zero_allowed_fields": [
+      "kerf_mm",
+      "oversize_width_mm",
+      "oversize_height_mm"
+    ],
+    "saw_decision_field": "circular_saw_enabled",
+    "saw_activation": "explicit_user_only",
+    "saw_required_fields_when_enabled": [
+      "circular_saw_diameter_mm",
+      "saw_plunge_extra_mm",
+      "saw_safety_margin_mm"
+    ],
+    "audit_only_requires_nesting_parameters": false
+  },
+  "numbering": {
+    "authority": "user",
+    "supported_modes": [
+      "original",
+      "custom_mapping",
+      "auto_prefix"
+    ],
+    "unmatched_behavior": "ask_and_block",
+    "auto_number_without_instruction": false,
+    "explicit_choice_before_numbered_dxf": true,
+    "original_codes_behavior": "ask_user"
+  },
+  "cad_output": {
+    "dxf_version": "AC1027",
+    "encoding": "utf-8",
+    "unit_inheritance": "inherit_source_confirm_if_missing",
+    "dimension_format_inheritance": "source_drawing",
+    "require_recover_validation": true,
+    "require_declared_units": true
+  },
+  "source_geometry_fidelity": {
+    "acis_region_curves": {
+      "enabled_when_profile_configures_region_layers": true,
+      "require_one_to_one_region_part_match": true,
+      "compare_before_drawing": true,
+      "compare_after_drawing": true,
+      "compared_geometry": [
+        "closed_boundary",
+        "straight_segments",
+        "arc_segments",
+        "arc_center_radius_start_end",
+        "area",
+        "boundary_hausdorff"
+      ],
+      "forbid_straight_chord_substitution": true,
+      "require_true_arc_entities": true,
+      "quantity_or_closure_only_pass_allowed": false,
+      "max_boundary_deviation_mm": 0.2,
+      "max_relative_area_error": 0.001,
+      "max_arc_center_error_mm": 0.1,
+      "max_arc_radius_error_mm": 0.1,
+      "max_arc_angle_error_deg": 0.01,
+      "on_failure": "fail_closed_block_output"
+    }
+  },
+  "module_nesting_policy": {
+    "policy_id": "orderly_complementary_pairing_v1",
+    "homogeneous_pairs_first": true,
+    "protect_complete_homogeneous_pairs": true,
+    "complementary_candidate_scope": "non_repeated_and_odd_leftovers_only",
+    "lock_one_orientation_per_repeated_family": true,
+    "placement_tiers": [
+      "homogeneous_pair",
+      "complementary_pair",
+      "isolated_large_part",
+      "small_pair",
+      "small_single"
+    ],
+    "candidate_acceptance_order": [
+      "sheet_count_minimize",
+      "weak_sheet_count_minimize",
+      "small_pair_preference_maximize",
+      "complementary_pair_count_maximize",
+      "fill_variance_minimize",
+      "minimum_sheet_fill_maximize"
+    ],
+    "reject_if_sheet_count_increases": true,
+    "reject_if_homogeneous_orientation_breaks": true,
+    "parameters": {
+      "configurable": true,
+      "override_channel": "ordered_pairing_parameters",
+      "override_precedence": "task_explicit_over_rule_default",
+      "record_effective_values": true,
+      "reject_unknown_or_invalid": true,
+      "small_area_ratio": 0.3,
+      "complementary_min_fill": 0.82,
+      "complementary_min_fill_gain": 0.07,
+      "complementary_min_saving_mm2": 1000.0,
+      "complementary_min_saving_ratio": 0.08,
+      "complementary_min_contact_mm": 200.0,
+      "complementary_min_contact_ratio": 0.25,
+      "complementary_edge_match_tolerance_mm": 3.0
+    }
+  },
+  "sheet_annotation_policy": {
+    "enabled": true,
+    "layer": "SHEET_BORDER",
+    "label_format": "{material_code}-{material_sequence:02d}",
+    "sequence_scope": "per_material",
+    "separator": "-",
+    "sequence_digits": 2,
+    "fallback_material_code": "NA"
+  },
+  "text_rendering_policy": {
+    "encoding": "utf-8",
+    "chinese_font_file": "simhei.ttf",
+    "chinese_font_family": "SimHei",
+    "require_extended_font_data": true,
+    "forbid_unverified_ascii_fallback": true
+  },
+  "strategy_policies": [
+    {
+      "policy_id": "V1",
+      "applies_to": [
+        "bridge"
+      ],
+      "hard_constraints": [
+        "part_completeness",
+        "sheet_bounds",
+        "overlap_free",
+        "kerf_material_limit",
+        "process_geometry"
+      ],
+      "objectives": [
+        {
+          "criterion": "sheet_count",
+          "direction": "minimize",
+          "note": "省料优先，板数最少"
+        },
+        {
+          "criterion": "material_yield",
+          "direction": "maximize"
+        },
+        {
+          "criterion": "non_through_cut_sheet_count",
+          "direction": "minimize"
+        },
+        {
+          "criterion": "edge_and_through_cut_length",
+          "direction": "maximize",
+          "note": "推边长度与通切共线长度综合"
+        },
+        {
+          "criterion": "circular_saw_clearance",
+          "direction": "maximize"
+        },
+        {
+          "criterion": "weakest_sheet_mergeability",
+          "direction": "maximize"
+        },
+        {
+          "criterion": "compactness",
+          "direction": "maximize"
+        }
+      ]
+    },
+    {
+      "policy_id": "W1",
+      "applies_to": [
+        "waterjet_laser"
+      ],
+      "hard_constraints": [
+        "part_completeness",
+        "sheet_bounds",
+        "overlap_free",
+        "process_geometry"
+      ],
+      "objectives": [
+        {
+          "criterion": "sheet_count",
+          "direction": "minimize"
+        },
+        {
+          "criterion": "material_yield",
+          "direction": "maximize"
+        },
+        {
+          "criterion": "shared_edge_pairing_benefit",
+          "direction": "maximize"
+        },
+        {
+          "criterion": "weakest_sheet_mergeability",
+          "direction": "maximize"
+        },
+        {
+          "criterion": "compactness",
+          "direction": "maximize"
+        }
+      ]
+    },
+    {
+      "policy_id": "L2",
+      "applies_to": [
+        "multi_size_list"
+      ],
+      "hard_constraints": [
+        "part_completeness",
+        "sheet_bounds",
+        "overlap_free",
+        "process_geometry"
+      ],
+      "objectives": [
+        {
+          "criterion": "sheet_count",
+          "direction": "minimize"
+        },
+        {
+          "criterion": "total_sheet_area",
+          "direction": "minimize"
+        },
+        {
+          "criterion": "material_yield",
+          "direction": "maximize"
+        },
+        {
+          "criterion": "small_sheet_preference",
+          "direction": "maximize",
+          "note": "同面积优先多用小尺寸板"
+        }
+      ]
+    }
+  ],
+  "fixed_sheet_uniform": {
+    "mode_id": "fixed_sheet_uniform",
+    "activation": "explicit_user_request_only",
+    "default_enabled": false,
+    "require_sheet_count": true,
+    "strict_nonempty_sheet_count": true,
+    "reject_below_minimum": true,
+    "primary_balance_objective": "material_utilization_spread",
+    "secondary_balance_objective": "part_count_spread",
+    "final_tie_breaker": "active_process_policy"
+  },
+  "governance": {
+    "immutable_versions": true,
+    "task_snapshot_required": true,
+    "old_jobs_pin_version": true,
+    "production_agent_can_modify": false,
+    "require_approval": true,
+    "require_tests": true,
+    "support_rollback": true
+  }
+}

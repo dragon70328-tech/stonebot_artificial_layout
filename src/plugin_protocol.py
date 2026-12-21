@@ -75,6 +75,88 @@ def _decision() -> dict[str, Any]:
     }
 
 
+def _include_material_summary() -> dict[str, Any]:
+    return {
+        "type": "boolean",
+        "default": False,
+        "description": (
+            "Attach the optional material-summary XLSX to this delivery only "
+            "when the user explicitly chooses to include it. Omit or pass "
+            "false for the default two-DXF delivery."
+        ),
+    }
+
+
+def _numbered_dxf_options() -> dict[str, Any]:
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "description": (
+            "Optional annotations for the original-position DXF. Omit every "
+            "field for the default minimal output: recognized geometry plus "
+            "the user-confirmed numbering only."
+        ),
+        "properties": {
+            "include_dimensions": {"type": "boolean", "default": False},
+            "include_materials": {"type": "boolean", "default": False},
+            "include_closure_checks": {"type": "boolean", "default": False},
+            "preserve_original_labels": {"type": "boolean", "default": True},
+        },
+    }
+
+
+def _ordered_pairing_parameters() -> dict[str, Any]:
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "description": (
+            "Optional R4 ordered-pairing threshold overrides. Only valid for "
+            "waterjet/laser jobs with pairing=true. Omitted values inherit "
+            "from the task-pinned rule and the fully resolved values are "
+            "recorded in the manifest, revision, report and NOTES."
+        ),
+        "properties": {
+            "small_area_ratio": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "exclusiveMaximum": 1,
+            },
+            "complementary_min_fill": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "maximum": 1,
+            },
+            "complementary_min_fill_gain": {
+                "type": "number",
+                "minimum": 0,
+                "exclusiveMaximum": 1,
+            },
+            "complementary_min_saving_mm2": {
+                "type": "number",
+                "minimum": 0,
+            },
+            "complementary_min_saving_ratio": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "exclusiveMaximum": 1,
+            },
+            "complementary_min_contact_mm": {
+                "type": "number",
+                "minimum": 0,
+            },
+            "complementary_min_contact_ratio": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "maximum": 1,
+            },
+            "complementary_edge_match_tolerance_mm": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+            },
+        },
+    }
+
+
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "stonebot_propose_profile",
@@ -127,7 +209,9 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "profile, read geometry, audit the drawing, assign numbers and "
             "write an in-place numbered DXF. Returns the first human "
             "confirmation gate. Automatic numbering of unprofiled, "
-            "label-rich drawings is blocked."
+            "label-rich drawings is blocked. Before calling, ask the user how "
+            "parts should be coded; when original codes exist, explicitly ask "
+            "whether to keep them or change them."
         ),
         "inputSchema": _object_schema(
             {
@@ -136,6 +220,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "project_id": {"type": "string"},
                 "cold_start": {"type": "boolean", "default": False},
                 "use_template": {"type": "boolean", "default": False},
+                "numbered_dxf_options": _numbered_dxf_options(),
             },
             ["dxf_path"],
         ),
@@ -153,7 +238,9 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "the complete nesting configuration, reads and audits the DXF, "
             "then stores the nesting parameters in one deterministic call. "
             "It stops at the drawing confirmation gate and never confirms or "
-            "writes final deliverables by itself."
+            "writes final deliverables by itself. Before calling, ask the user "
+            "how parts should be coded; if original codes exist, ask whether "
+            "to keep or change them."
         ),
         "inputSchema": _object_schema(
             {
@@ -162,6 +249,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "project_id": {"type": "string"},
                 "cold_start": {"type": "boolean", "default": False},
                 "use_template": {"type": "boolean", "default": False},
+                "numbered_dxf_options": _numbered_dxf_options(),
                 "nesting": {
                     "type": "object",
                     "additionalProperties": True,
@@ -303,6 +391,9 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                             "type": "boolean",
                             "default": False,
                         },
+                        "ordered_pairing_parameters": (
+                            _ordered_pairing_parameters()
+                        ),
                         "beam": {
                             "type": "boolean",
                             "default": True,
@@ -331,7 +422,11 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                         },
                         "candidate_mode": {
                             "type": "string",
-                            "enum": ["bbox", "nfp_lite"],
+                            "enum": [
+                                "bbox",
+                                "nfp_lite",
+                                "contact_blocks",
+                            ],
                             "default": "bbox",
                         },
                         "uniform_sheet_mode": {
@@ -365,10 +460,13 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "name": "stonebot_generate_numbered_dxf",
         "description": (
             "Audit-only workflow for producing the original-position numbered "
-            "DXF. It reads and audits the drawing, preserves original panel "
-            "number values on fresh centered StoneBot labels, removes source "
-            "TEXT/MTEXT and dimension annotations, generates the source-copy "
-            "in-place DXF, then opens a native local folder picker so the user "
+            "DXF. Before drawing, the Host must ask the user how parts should "
+            "be coded; when original codes exist, ask whether to keep them or "
+            "change them, and never infer that choice. The default output "
+            "contains only recognized geometry and the chosen codes; optional "
+            "dimensions, material/thickness labels and closure notes are added "
+            "only when explicitly requested. It then opens a native folder "
+            "picker so the user "
             "manually chooses where to save it. No sheet size, thickness, "
             "process, kerf or rotation parameters are required and no nesting "
             "DXF is produced. If output_directory is explicitly supplied by "
@@ -389,6 +487,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     ),
                 },
                 "overwrite": {"type": "boolean", "default": False},
+                "numbered_dxf_options": _numbered_dxf_options(),
             },
             ["dxf_path"],
         ),
@@ -615,6 +714,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     ),
                 },
                 "pairing": {"type": "boolean", "default": False},
+                "ordered_pairing_parameters": _ordered_pairing_parameters(),
                 "beam": {"type": "boolean", "default": True},
                 "beam_width": {"type": "integer", "minimum": 1},
                 "compress": {"type": "boolean", "default": True},
@@ -628,7 +728,11 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 },
                 "candidate_mode": {
                     "type": "string",
-                    "enum": ["bbox", "nfp_lite"],
+                    "enum": [
+                        "bbox",
+                        "nfp_lite",
+                        "contact_blocks",
+                    ],
                     "default": "bbox",
                 },
                 "uniform_sheet_mode": {
@@ -884,11 +988,14 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "stonebot_finalize_job",
         "description": (
-            "Close the final gate and copy exactly two deliverables into the "
-            "user-selected folder: the in-place numbered DXF and the nested "
-            "DXF. A save directory is mandatory. No report is generated by "
-            "this tool. The server blocks this action when hard validation "
-            "fails."
+            "Close the final gate and copy the two required deliverables into "
+            "the user-selected folder: the in-place numbered DXF and the "
+            "nested DXF. A save directory is mandatory. Set "
+            "include_material_summary=true only when the user explicitly "
+            "chooses to also receive the material-summary XLSX; otherwise the "
+            "delivery contains exactly two DXF files. No Word report is "
+            "generated by this tool. The server blocks this action when hard "
+            "validation fails."
         ),
         "inputSchema": _object_schema(
             {
@@ -899,6 +1006,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "minLength": 1,
                 },
                 "overwrite": {"type": "boolean", "default": False},
+                "include_material_summary": _include_material_summary(),
             },
             ["job_id", "decision", "output_directory"],
         ),
@@ -1135,6 +1243,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "decision": _decision(),
                 "output_directory": {"type": "string"},
                 "overwrite": {"type": "boolean", "default": False},
+                "include_material_summary": _include_material_summary(),
             },
             ["job_id", "decision"],
         ),

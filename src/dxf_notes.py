@@ -11,7 +11,12 @@ from shapely.geometry import box
 
 NOTES_LAYER = "NOTES"
 NOTES_TEXT_STYLE = "NOTES_TEXT"
-NOTES_FONT = "simsun.ttc"
+NOTES_FONT = "simhei.ttf"
+_FONT_FAMILIES = {
+    "simhei.ttf": "SimHei",
+    "simsun.ttc": "SimSun",
+    "msyh.ttc": "Microsoft YaHei",
+}
 _NOTE_HEIGHT = 42.0
 _NOTE_LINE_SPACING = 70.0
 _NOTE_VERTICAL_MARGIN = 120.0
@@ -47,9 +52,18 @@ def write_notes_block(
     if NOTES_LAYER not in doc.layers:
         doc.layers.add(NOTES_LAYER, color=2)
     if NOTES_TEXT_STYLE not in doc.styles:
-        doc.styles.add(NOTES_TEXT_STYLE, font=font or NOTES_FONT)
-    elif font is not None:
-        doc.styles.get(NOTES_TEXT_STYLE).dxf.font = font
+        style = doc.styles.add(NOTES_TEXT_STYLE, font=font or NOTES_FONT)
+    else:
+        style = doc.styles.get(NOTES_TEXT_STYLE)
+        if font is not None:
+            style.dxf.font = font
+    selected_font = str(style.dxf.font)
+    family = _FONT_FAMILIES.get(selected_font.casefold())
+    if family:
+        # AutoCAD needs both the font file and the TrueType family in extended
+        # font data; without the latter it may fall back to an SHX/ASCII font
+        # and display Chinese as boxes or mojibake.
+        style.set_extended_font_data(family)
     msp = doc.modelspace()
     existing = list(msp)
     extents = bbox.extents(existing)

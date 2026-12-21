@@ -35,6 +35,7 @@ from src.dxf_writer import write_nested_dxf, write_numbered_parts_dxf
 from src.job_context import JobContext
 from src.numbering import assign_numbers
 from src.nesting_notes import build_nesting_notes
+from src.ordered_pair_nesting import resolve_ordered_pairing_parameters
 from src.nesting_revisions import (
     build_nesting_request,
     build_nesting_revision,
@@ -319,6 +320,30 @@ def _write_numbered_dxf(ctx: JobContext, args: dict[str, Any]) -> dict[str, Any]
         path,
         unit_system=ctx.unit.value,
         source_path=str(ctx.dxf_path) if ctx.dxf_path else None,
+        include_dimensions=bool(
+            args.get(
+                "include_dimensions",
+                ctx.numbered_dxf_include_dimensions,
+            )
+        ),
+        include_materials=bool(
+            args.get(
+                "include_materials",
+                ctx.numbered_dxf_include_materials,
+            )
+        ),
+        include_closure_checks=bool(
+            args.get(
+                "include_closure_checks",
+                ctx.numbered_dxf_include_closure_checks,
+            )
+        ),
+        preserve_original_labels=bool(
+            args.get(
+                "preserve_original_labels",
+                ctx.numbered_dxf_preserve_original_labels,
+            )
+        ),
     )
     ctx.numbered_dxf_path = Path(path)
     return {"path": path, "parts": len(ctx.parts)}
@@ -411,14 +436,53 @@ def _nest_parts(ctx: JobContext, args: dict[str, Any]) -> dict[str, Any]:
     candidate_mode = str(args.get("candidate_mode", "bbox")).casefold()
     if not 0.0 < low_fill_threshold <= 1.0:
         raise ValueError("low_fill_threshold must be in (0, 1]")
-    if candidate_mode not in {"bbox", "nfp_lite"}:
-        raise ValueError("candidate_mode must be bbox or nfp_lite")
+    if candidate_mode not in {"bbox", "nfp_lite", "contact_blocks"}:
+        raise ValueError(
+            "candidate_mode must be bbox, nfp_lite or contact_blocks"
+        )
     if low_fill_rework and not profile.uses_deepnest:
         raise ValueError("low_fill_rework requires waterjet or laser")
     if candidate_mode != "bbox" and not profile.uses_deepnest:
         raise ValueError("non-bbox candidate_mode requires waterjet or laser")
     if low_fill_rework and ctx.pairing:
         raise ValueError("low_fill_rework cannot be combined with pairing")
+    if candidate_mode == "contact_blocks" and ctx.pairing:
+        raise ValueError(
+            "candidate_mode=contact_blocks cannot be combined with pairing"
+        )
+    if candidate_mode == "contact_blocks" and low_fill_rework:
+        raise ValueError(
+            "candidate_mode=contact_blocks cannot be combined with "
+            "low_fill_rework"
+        )
+
+    missing = object()
+    raw_ordered = args.get("ordered_pairing_parameters", missing)
+    ordered_supplied = raw_ordered is not missing and raw_ordered is not None
+    if ordered_supplied and not ctx.pairing:
+        raise ValueError(
+            "ordered_pairing_parameters requires pairing=true"
+        )
+    if ordered_supplied and not profile.uses_deepnest:
+        raise ValueError(
+            "ordered_pairing_parameters requires waterjet or laser process"
+        )
+    effective_ordered = None
+    if ctx.pairing and profile.uses_deepnest:
+        try:
+            effective_ordered = resolve_ordered_pairing_parameters(
+                (
+                    raw_ordered
+                    if ordered_supplied
+                    else ctx.ordered_pairing_parameters
+                ),
+                rule=ctx.rule_version,
+            ).as_dict()
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f"invalid ordered_pairing_parameters: {exc}"
+            ) from exc
+    ctx.ordered_pairing_parameters = effective_ordered
 
     groups: list[str | None]
     if (
@@ -469,6 +533,7 @@ def _nest_parts(ctx: JobContext, args: dict[str, Any]) -> dict[str, Any]:
                 ctx.result = template_result
                 ctx.template_result = True
                 ctx.template_name = template_record.name
+                ctx.optimizer_stats = {}
                 revision_info = _record_nesting_revision(ctx)
                 return {
                     "total_sheets": ctx.result.total_sheets,
@@ -526,9 +591,11 @@ def _nest_parts(ctx: JobContext, args: dict[str, Any]) -> dict[str, Any]:
         saw_clearance_mm=saw_clearance_mm,
         target_sheet_count=target_sheet_count,
         rule=ctx.rule_version,
+        ordered_pairing_parameters=effective_ordered,
     )
     ctx.nesting_outcome = outcome
     ctx.result = outcome.result
+    ctx.optimizer_stats = dict(optimizer_stats)
     revision_info = _record_nesting_revision(ctx)
     output = {
         "total_sheets": ctx.result.total_sheets,
@@ -541,6 +608,14 @@ def _nest_parts(ctx: JobContext, args: dict[str, Any]) -> dict[str, Any]:
         "strategy_policy_id": optimizer_stats.get("strategy_policy_id"),
         "revision": revision_info,
     }
+    ordered_effective = optimizer_stats.get("ordered_effective_parameters")
+    if ordered_effective is not None:
+        output["ordered_pairing_parameters"] = dict(ordered_effective)
+        output["ordered_pairing_stats"] = {
+            key: value
+            for key, value in optimizer_stats.items()
+            if key.startswith("ordered_")
+        }
     hazards = optimizer_stats.get("determinism_hazards")
     if hazards:
         output["determinism_hazards"] = hazards
@@ -757,6 +832,7 @@ def _write_report(ctx: JobContext, args: dict[str, Any]) -> dict[str, Any]:
         sheet_oversize=sheet_oversize,
         usable_size=usable_size,
         usable_includes_oversize=usable_includes_oversize,
+        optimizer_stats=ctx.optimizer_stats,
         saw_clearance=(
             ctx.process_policy.circular_saw.clearance_for_thickness(
                 ctx.thickness_mm

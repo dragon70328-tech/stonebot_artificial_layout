@@ -121,6 +121,6 @@ def test_protected_pack_loads_rules_and_profiles_without_plaintext(
         base64.b64encode(key).decode("ascii"),
     )
     registry = load_default_ruleset_registry()
-    assert registry.active().version == "r1"
+    assert registry.active().version == "r4"
     profiles = load_merged_profiles()
     assert profiles

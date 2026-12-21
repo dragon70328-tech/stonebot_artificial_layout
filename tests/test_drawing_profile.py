@@ -27,9 +27,13 @@ PROFILE_PATH = Path(__file__).resolve().parents[1] / "drawing_profiles" / "dongg
 def test_load_dongguan_outlets_profile():
     profile = load_profile(PROFILE_PATH)
     assert profile.name == "dongguan_outlets"
+    assert profile.version == "1.2.0"
     assert profile.panel_layer == "石材分缝"
     assert "石材箱号" in profile.number_layers
     assert "CIRCLE" in profile.exclude_entity_types
+    assert profile.conflict_resolution == "nearest_centroid"
+    assert profile.preserve_raw_label is True
+    assert profile.acis_region_layers == ["石材箱号"]
 
 
 def test_from_dict_applies_default_factory_fields():
@@ -305,6 +309,59 @@ def test_assign_texts_to_panels_uses_number_fallback_radius():
     )
     assert assignments == {0: [0]}
     assert matched_texts == {0}
+
+
+def test_nearest_centroid_assignment_preserves_exact_adjacent_labels(tmp_path):
+    path = tmp_path / "adjacent_labels.dxf"
+    profile = DrawingProfile(
+        name="adjacent_nearest",
+        version="1.0.0",
+        panel_layer="PANEL",
+        use_hatch=False,
+        number_layers=["NUM"],
+        build_hierarchy=False,
+        exclude_entity_types=[],
+        exclude_linetypes=[],
+        conflict_resolution="nearest_centroid",
+        preserve_raw_label=True,
+        number_fallback_radius=100.0,
+    )
+
+    def add_entities(msp):
+        msp.add_lwpolyline(
+            [(0, 0), (200, 0), (200, 120), (0, 120)],
+            close=True,
+            dxfattribs={"layer": "PANEL"},
+        )
+        msp.add_lwpolyline(
+            [(50, 120), (150, 120), (150, 160), (50, 160)],
+            close=True,
+            dxfattribs={"layer": "PANEL"},
+        )
+        # Both label centres lie inside the larger panel. The second label is
+        # geometrically almost at the adjacent smaller panel's centroid.
+        text1 = msp.add_text("02B6", dxfattribs={"layer": "NUM"})
+        text1.set_placement(
+            (100, 40),
+            align=TextEntityAlignment.MIDDLE_CENTER,
+        )
+        text2 = msp.add_text("02B-9", dxfattribs={"layer": "NUM"})
+        text2.set_placement(
+            (100, 112),
+            align=TextEntityAlignment.MIDDLE_CENTER,
+        )
+
+    _write_dxf(path, add_entities)
+    parts, _doc = read_dxf_with_profile(path, profile)
+    by_y = {
+        round(float(part["centroid"][1])): part["original_number"]
+        for part in parts
+    }
+
+    assert by_y == {
+        60: "02B6",
+        140: "02B-9",
+    }
 
 
 def test_audit_nearest_room_uses_generated_room_numbers(tmp_path):

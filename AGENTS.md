@@ -3,8 +3,12 @@
 ## Role
 人造石加工规划系统，读取 CAD 导出的 DXF 文件，识别实线封闭图形作为规格件
 （台面板、挡水条、异形件等），自动匹配原始编号，在指定尺寸大板内进行二维不规则
-排样。业务默认只交付原位 DXF 和排板 DXF；Word/出材率报告仅在用户明确要求时生成，
-且保存目录必须由用户选择。仅接受 DXF 输入，其他格式须先由用户自行转为 DXF。
+排样。业务默认只交付原位 DXF 和排板 DXF；材料统计 Excel 是否随附由用户明确选择，
+未选择时不随附；Word/出材率报告仅在用户明确要求时生成，且保存目录必须由用户选择。
+绘图前必须先询问用户如何编码：如有原始编码，必须询问是沿用原始编码还是作何改动，
+不得自行决定。原位 DXF 默认只保留识别几何和用户确认的编码；尺寸、材料/厚度、
+闭合提示、说明文字等均属按需内容，只有用户明确要求时才加入。
+仅接受 DXF 输入，其他格式须先由用户自行转为 DXF。
 
 ## 长期目标
 
@@ -42,6 +46,7 @@ stonebot_artificial_layout/
     drawing_preview.py  # 原位 DXF 在线预览（可点击实体 + target_id）
     visual_evidence.py  # 审图问题视觉证据（SVG 高亮）
     visual_renderer.py  # 整图 SVG 渲染
+    acis_regions.py     # ACIS REGION 真曲线边界恢复（圆弧/开放折线配对）
     local_runtime.py    # 本地数据根、单实例锁、Runtime 目录布局
     task_capsule.py     # 可迁移任务胶囊、哈希校验、安全解压
     release_manifest.py # Ed25519 签名发布清单和文件哈希
@@ -73,6 +78,7 @@ stonebot_artificial_layout/
     rect_pattern_optimizer.py # 固定朝向候选板型的整数配比优化（HiGHS）
     deepnest_engine.py  # 水刀/激光引擎：BLF + 滑动压实
     pairing.py          # 相同形状 180° 共边配对
+    ordered_pair_nesting.py # 大面积先配对、同形统一方向规则排列、小件填缝
     list_parsing.py     # 清单解析适配层（.xlsx/.pdf -> ListItem）
     list_nesting.py     # 清单排板：配对贪心 + skyline + 窄条填充 + 多尺寸选板
     strip_packing.py    # 剩余窄条精确 packer（清单排板 v3）
@@ -105,7 +111,7 @@ stonebot_artificial_layout/
     cli_paths.py        # 输出目录约定（时间戳_文件名）
     numbering.py / units.py / input_guard.py / active_learning.py
   drawing_profiles/     # 项目级图纸画像 JSON（validated_cases/、validated_templates/）
-  rules/                # 版本化机器可读业务规则（当前基线 rules/r1.json）
+  rules/                # 版本化机器可读业务规则（当前基线 rules/r4.json）
   output/               # 运行产物（时间戳目录 + api_jobs；.gitignore 只保留三类文件）
   tests/                # 测试（pytest，CI 排除 slow 标记）
   docs/                 # 设计与改进计划文档，见下表
@@ -179,17 +185,22 @@ stonebot_artificial_layout/
 
 ### Step 3: 匹配原始编号
 
+**绘图前必经用户决策门（R2，2026-12-20 起）**：在读取并准备写出原位 DXF 前，
+必须先询问用户采用何种编码。若图中已有原始编码，必须明确询问用户是沿用原始编码，
+还是要修改/重新编号；只有用户明确答复后才能出图，不得默认沿用、重排或替换。
+本项目当前实例由用户确认：**按原始编码**。
+
 自动匹配 `drawing_profiles/*.json` 图纸画像时，使用画像中的编号识别规则：
 
 1. `number_layers`：从指定的多个 TEXT/MTEXT 图层收集候选编号
 2. `label_pattern`：按正则识别并清洗编号，具体格式由画像定义
 3. `assignment_mode=point_then_bbox`：先用编号点落入面板判断归属，
    再用文本包围盒与面板重叠比例补配
-4. 贪心 1:1 匹配保证唯一性，冲突按 `conflict_resolution` 处理
+4. 一对一匹配编号与板件，冲突按画像 `conflict_resolution` 处理
 5. 无匹配时保持原编号为空，由 `assign_numbers` 决定跳过或自动编号 `P-XXXX`
-6. 若多个面板匹配到同一原编号，`assign_numbers` 保留第一个原编号，其余自动追加
-   `-2`、`-3` 等后缀，确保最终排板/编号 DXF 中的 `number` 唯一；审图仍会
-   提示 `duplicate_label` 供用户核对。
+6. 用户选择“按原始编码”时，原位 DXF 的 `NUMBERS` 层逐件复写原始编码；
+   相同原始编码的重复件保持同码，不自动追加 `-2`、`-3`。内部排板对象如需
+   唯一实例号可另行维护，但不得改写原位图上的原始编码。
 
 未匹配到图纸画像时，保留旧回退逻辑：
 
@@ -210,28 +221,38 @@ stonebot_artificial_layout/
 - 坐标保持原位，不做平移旋转
 - 用途：用户检查面板识别和编号准确性
 
-**原位 DXF = 仅从识别结果干净重画**（R1，2026-12-17 起）：
-`write_numbered_parts_dxf(..., source_path=...)` 的 `source_path` 只用于读取
-源图的 DIMSTYLE 格式（精度、箭头、字高等），不再复制源图几何、辅助线、填充、
-图块或旧文字。输出只包含：
+**原位 DXF = 最小干净重画**（R2，2026-12-20 起）：
 
-1. `OUTER` 已识别面板外轮廓、`HOLES` 已识别孔洞、`NUMBERS` 编号、
-   `MATERIALS`「材料名 厚度mm」；启用列头材料时另写 `MATERIAL_HEADER`。
-2. `DIMENSIONS` 上按已识别面板包围盒重新生成的水平/垂直两个必要尺寸；
-   标注格式继承源图，但悬空文字样式/箭头块引用统一回退到目标文档安全样式。
-3. 剩余 `CHECK_CLOSURE` 提示；其他未识别几何和 `OTHER` 辅助图不得进入原位图。
+默认只包含：
 
-不同材料的外轮廓用固定调色板循环着色；所有图形保持源坐标，并写出有效
-extents、limits 和模型空间视图。原位 DXF 仍仅用于审图，下料只认排板 DXF。
+1. `OUTER`：已识别面板外轮廓（有真实源曲线时按源类型复写）；
+2. `HOLES`：识别到孔洞时写出；
+3. `NUMBERS`：用户确认的编码（选择“原始编码”时逐字保留并允许重复）。
 
-厚度口径：先按图纸文字识别（"厚 18"、"18mm 厚"、"T=20" 等，只认明确语境，
-避免把 1200mm 长度误判），全图仅一个厚度值时套用；未注明或出现多个互相
-矛盾的值时按常用 **20mm**，注释带「(默认)」。
+以下内容均为**按用户明确要求才加入**，不得默认生成：
+
+- `DIMENSIONS`：水平/垂直尺寸标注；
+- `MATERIALS` / `MATERIAL_HEADER`：材料号、厚度（如默认回退的 20mm）和材料列头；
+- `CHECK_CLOSURE`：未闭合缺口提示；
+- `NOTES` 或其他说明文字。
+
+对应写入开关为 `include_dimensions`、`include_materials`、
+`include_closure_checks`，默认全部为 `false`；
+`preserve_original_labels=true` 为默认原始编码口径。
+
+`source_path` 仅在用户要求尺寸标注时用于参考源图标注格式，始终不复制源图旧文字、
+辅助线、填充、图块或未识别几何。所有图形保持源坐标，并写出有效 extents、limits
+和模型空间视图。原位 DXF 仍仅用于审图，下料只认排板 DXF。
+
+厚度口径（仅用于排板/报告或用户要求材料信息时）：先按图纸文字识别
+（"厚 18"、"18mm 厚"、"T=20" 等，只认明确语境，避免把 1200mm 长度误判）；
+未注明或出现多个矛盾值时按常用 **20mm**，并标明为默认值。未要求材料信息时，
+不得把 20mm 或材料文字写入原位 DXF。
 
 注意：原位 DXF 只包含已识别结果，不包含完整原图辅助内容，也不能直接下料。
-- 画像启用列头材料（`material_column_enabled`）时文件名带 `_房号材料`，
-  并多写两个图层：`MATERIALS`（零件材料号，绿色，居编号下方，与零件同 GROUP）
-  和 `MATERIAL_HEADER`（原图「材料：ST-x」列头标签按原坐标复写）
+- 画像启用列头材料（`material_column_enabled`）且用户明确要求材料信息时，
+  才写 `MATERIALS`（零件材料号，与零件同 GROUP）和 `MATERIAL_HEADER`
+  （原图「材料：ST-x」列头标签按原坐标复写）；否则保持最小原位图。
 - **源实体类型如实复写**（2026-10-16 用户要求）：源图里是 CIRCLE 的孔/外形
   写成真 CIRCLE、落在轮廓上的 ARC 写成真 ARC（都能在 CAD 里直接量半径），
   源图本身是多段线的（哪怕画成一个圆）**仍旧写多段线**。判断在读图阶段做
@@ -262,6 +283,28 @@ extents、limits 和模型空间视图。原位 DXF 仍仅用于审图，下料�
   `curve_not_reproduced` 警告并给出坐标与 handle；该检查不依赖图纸画像
   是否命中（无画像时仍执行）。门禁：`tests/test_ellipse_spline_fidelity.py`。
 
+  **ACIS REGION 曲线恢复与强制几何比对**（R3，2026-12-21 起）：
+  东莞奥特莱斯2 的 65 条
+  未闭合 `LWPOLYLINE` 是直线近似，真实闭边界在 `石材箱号` 层的 `REGION`
+  ACIS 数据中。画像通过 `acis_region_layers` 显式启用后，读图阶段读取
+  ASM BinaryFile4 变换和 `ellipse-curve`（ratio=1 的圆弧），用真实直线 +
+  `ARC` 替换开放折线；原位 DXF 和后续排板都必须保留真圆弧，禁止用直线
+  封口冒充曲线连接。
+
+  **强制门禁规则**：画像一旦配置 `acis_region_layers`，不能只核对件数、
+  编码、GROUP、闭合标志或 DXF 可恢复；必须完成以下确定性比对，任一失败
+  即 `fail_closed_block_output` 并删除输出：
+  1. 源 `REGION` 与开放折线件全部一一匹配，不得漏配/多配；
+  2. 写图前比对源 REGION 与识别轮廓的闭合边界、直线段、圆弧段、面积、
+     边界 Hausdorff 偏差；
+  3. 写图后重新打开 DXF，比对 GROUP 内真 `ARC` 数量、圆心、半径、起止角，
+     再将 `ARC + LWPOLYLINE` 重建为闭合边界并与源 REGION 边界比对；
+  4. 默认容差：边界最大偏差 `0.2mm`、面积相对误差 `0.001`、圆心/半径误差
+     `0.1mm`、角度误差 `0.01°`。阈值与失败行为固化在活动规则
+     `rules/r4.json`（继承自 R3）的
+     `source_geometry_fidelity.acis_region_curves`。
+  门禁：`tests/test_acis_regions.py`、`tests/test_rule_versions.py`。
+
   **立面图规格板提取与原位 DXF 制图**（2026-11-01 起，悦府项目沉淀）：
   规则详见 `docs/yuefu-elevation-extraction-rules.md`。要点：
   - 非实线（ZIGZAG/GAS_LINE/FENCELINE1）是边部做法，不能当废线过滤；
@@ -291,6 +334,12 @@ extents、limits 和模型空间视图。原位 DXF 仍仅用于审图，下料�
     有 AutoCAD 环境时，再运行 `AUDIT` 和 `ZOOM Extents`。
   - 中文说明放独立 `NOTES` 图层，不得压住板件轮廓、尺寸、编号或 GROUP；
     文字包围盒必须与全部图形实体不相交。
+  - （R4 固化）排板 DXF 的每张大板必须在 `SHEET_BORDER` 标题标注“材料编码-两位材料内
+    板序号”，如 `01B-01`、`02B-03`；材料编码取板内零件的 `material_group`，
+    不得只写无材料的 `Sheet_n`。
+  - （R4 固化）中文 TrueType 样式默认使用 `simhei.ttf`，并同时写入扩展字体族
+    `SimHei`；不能只写 `simsun.ttc` 文件名而缺 TrueType 族名，否则部分 CAD
+    会回退到不支持中文的字体并显示乱码。
 
   **两个必须避开的坑**（都是当天踩过、用户看图发现的）：
 
@@ -323,8 +372,9 @@ extents、limits 和模型空间视图。原位 DXF 仍仅用于审图，下料�
 **材料统计 Excel**（2026-11-01 起）：同批产出 `{name}_材料统计.xlsx`
 （材料名称 / 数量 / 长 / 宽 / 厚 / 单件面积 / 小计面积 / 编号清单 + 合计行），
 按「材料 + 长×宽×厚」分组。用纯标准库写出（`src/xlsx_writer.py`，无第三方
-依赖）。插件交付时随两张 DXF 一起放进用户选择的文件夹；统计失败不阻断
-DXF 交付。
+依赖）。材料统计是否随附由用户明确选择：默认插件交付只放两张 DXF；
+用户选择随附时才将统计表与两张 DXF 一起放进用户选择的文件夹；统计失败不阻断
+DXF 交付。MCP 以 `include_material_summary` 显式记录该选择，不能静默默认包含。
 
 **机床就绪检查**（2026-11-01 起，`src/machine_readiness.py`）：
 - 单位未声明（`$INSUNITS` 为 0/缺失）→ 机床可能按英寸读，整图放大 25.4 倍；
@@ -396,7 +446,16 @@ DXF 交付。
 - 报告必须同时列出每张板的 guillotine 状态、`edge_contact_mm` 和
   `through_cut_mm`；非通刀板必须说明是局部通切整理后仍受哪些几何约束。
 - `waterjet` / `laser`：走 `src/deepnest_engine.py`，Bottom-Left Fill + 滑动压实
-- `--pairing`：水刀 DeepNest 分支先做相同形状 180° 共边配对预排
+- `--pairing`（R4 `module_nesting_policy`）：水刀/激光走 `src/ordered_pair_nesting.py` 有序配对路径：
+  大面积同形件先做 180° 共边双件，同形模块锁定统一方向并成行成列排列；
+  完成同形分组后，不重复件及奇数余件再枚举轮廓互补配对，只有模块矩形度、
+  矩形度增益、共边长度和外接框节省同时达标才采用，不为了凑对拆散完整
+  同形双件；未配对的大件随后单放，小面积件最后填入剩余空间，按同板数
+  布局质量选择配对或单件。整齐、方向一致和便于加工优先于局部多转一个
+  角度或无条件构造 3～6 件混合块。
+  参数默认值固化在 `rules/r4.json`，可通过
+  `nest_ordered_pairs(..., parameters=...)` 显式覆盖；未知/非法值拒绝，
+  实际生效值写入 `ordered_effective_parameters`。
 - `--no-rotation`：强制 `rotation=[0]`、`arbitrary_rotation=False`
 - `--kerf`：桥切刀路材料损耗（圆盘锯常 3~5mm），不计为零件间隙；零件净尺寸，
   排板仍按零间隙共边。水刀/激光按口径"刀缝可不计"，不做刀缝材料校验。
@@ -574,7 +633,7 @@ python main.py input.dxf 3200 1600 20 --profile min_sheets --special-size 3225x1
 # 水刀 DeepNest（自动旋转）
 python main.py input.dxf 3200 1600 20 --process waterjet --quick --budget 0 --no-confirm
 
-# 水刀 DeepNest + 相同形状共边配对（可选增强）
+# 水刀有序配对排板（大面积先配对成规则模组，小面积件最后填缝）
 python main.py input.dxf 3200 1600 20 --process waterjet --pairing --quick --budget 0 --no-confirm
 
 # 水刀低填充板联合重排（非配对模式，只接受板数减少的完整结果）

@@ -97,11 +97,18 @@ class JobContext:
     low_fill_rework: bool = False
     low_fill_threshold: float = 0.6
     candidate_mode: str = "bbox"
+    ordered_pairing_parameters: dict[str, float] | None = None
+    optimizer_stats: dict[str, Any] = field(default_factory=dict)
     skip_unnumbered: bool = False
     uniform_sheet_mode: str | None = None
     target_sheet_count: int | None = None
     cad_output_profile: str = "r1_ac1027_utf8"
     strict_numbering: bool = False
+    # 原位 DXF 默认只写识别几何与原始编码；以下是用户显式要求的附加内容。
+    numbered_dxf_include_dimensions: bool = False
+    numbered_dxf_include_materials: bool = False
+    numbered_dxf_include_closure_checks: bool = False
+    numbered_dxf_preserve_original_labels: bool = True
 
     output_dir: Path | None = None
     global_feedback_dir: Path | None = None
@@ -166,11 +173,27 @@ class JobContext:
                 "low_fill_rework": self.low_fill_rework,
                 "low_fill_threshold": self.low_fill_threshold,
                 "candidate_mode": self.candidate_mode,
+                "ordered_pairing_parameters": (
+                    dict(self.ordered_pairing_parameters)
+                    if self.ordered_pairing_parameters is not None
+                    else None
+                ),
                 "uniform_sheet_mode": self.uniform_sheet_mode,
                 "target_sheet_count": self.target_sheet_count,
             },
+            "optimizer_stats": dict(self.optimizer_stats),
             "cad_output_profile": self.cad_output_profile,
             "strict_numbering": self.strict_numbering,
+            "numbered_dxf_options": {
+                "include_dimensions": self.numbered_dxf_include_dimensions,
+                "include_materials": self.numbered_dxf_include_materials,
+                "include_closure_checks": (
+                    self.numbered_dxf_include_closure_checks
+                ),
+                "preserve_original_labels": (
+                    self.numbered_dxf_preserve_original_labels
+                ),
+            },
             "counts": {
                 "parts_data": (
                     len(self.parts_data) if self.parts_data is not None else 0

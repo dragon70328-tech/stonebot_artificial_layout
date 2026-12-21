@@ -134,6 +134,10 @@ def build_nesting_request(ctx: "JobContext") -> NestingRequest:
         "environment": _environment_fingerprint(),
         "drawing_profile_digest": _drawing_profile_digest(ctx),
     }
+    if ctx.ordered_pairing_parameters is not None:
+        feedback["optimizer"]["ordered_pairing_parameters"] = dict(
+            ctx.ordered_pairing_parameters
+        )
     kwargs = {
         "request_id": "pending",
         "confirmed_drawing": ctx.confirmed_drawing,
@@ -184,6 +188,8 @@ def layout_from_result(
                     "hole_shapes": list(part.hole_shapes or []),
                     "outer_polyline": part.outer_polyline,
                     "outer_curve": part.outer_curve,
+                    "acis_curve_source": bool(part.acis_curve_source),
+                    "acis_region_handle": part.acis_region_handle,
                     "source_outer_wkt": (
                         part.source_outer_polygon.wkt
                         if part.source_outer_polygon is not None
@@ -310,6 +316,12 @@ def result_from_revision(revision: NestingRevision) -> NestingResult:
                 hole_shapes=list(part_payload.get("hole_shapes") or []),
                 outer_polyline=part_payload.get("outer_polyline"),
                 outer_curve=part_payload.get("outer_curve"),
+                acis_curve_source=bool(
+                    part_payload.get("acis_curve_source", False)
+                ),
+                acis_region_handle=part_payload.get(
+                    "acis_region_handle"
+                ),
                 source_outer_polygon=(
                     shapely_wkt.loads(part_payload["source_outer_wkt"])
                     if part_payload.get("source_outer_wkt")

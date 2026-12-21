@@ -1,4 +1,5 @@
 import asyncio
+import json
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,6 +14,7 @@ from src.http_api import (
     JobStateError,
     app,
 )
+from src.rule_registry import DEFAULT_RULE_REGISTRY
 from src.task_queue import Task, TaskStatus
 from src.workflow_session import WorkflowStage
 
@@ -44,6 +46,61 @@ def TestClient(app):
     return SyncASGIClient(app)
 
 
+def test_mcp_final_confirm_forwards_material_summary_choice(monkeypatch):
+    import src.http_api as http_api
+    from src.api_auth import TenantAuth
+    from src.api_models import ConfirmationRequest
+
+    captured = []
+
+    class FakeService:
+        def job_status(self, _args):
+            return {"stage": "postprocess_confirmed"}
+
+        def finalize_job(self, args):
+            captured.append(args)
+            return {
+                "ok": True,
+                "job_id": args["job_id"],
+                "stage": "completed",
+                "artifacts": {},
+            }
+
+    class FakeCatalog:
+        def source_for_job(self, _job_id, _tenant_id):
+            return "mcp"
+
+        def mcp_service(self, _tenant_id):
+            return FakeService()
+
+    monkeypatch.setattr(
+        http_api,
+        "_unified_jobs",
+        lambda: FakeCatalog(),
+    )
+    response = http_api.confirm_job(
+        "mcp-job-1",
+        ConfirmationRequest(
+            decision="confirm",
+            output_directory="C:/delivery",
+            include_material_summary=True,
+        ),
+        TenantAuth(tenant_id="default", roles={"operator"}),
+    )
+
+    assert response.status_code == 202
+    assert json.loads(response.body)["stage"] == "completed"
+    assert captured == [
+        {
+            "job_id": "mcp-job-1",
+            "decision": "confirm",
+            "output_directory": "C:/delivery",
+            "overwrite": False,
+            "include_material_summary": True,
+        }
+    ]
+
+
 def test_job_request_rejects_invalid_low_fill_combinations():
     base = dict(
         dxf_path="input.dxf",
@@ -70,6 +127,83 @@ def test_job_request_rejects_invalid_low_fill_combinations():
             process="bridge",
             candidate_mode="nfp_lite",
         )
+
+
+def test_job_request_validates_ordered_pairing_parameter_gate():
+    base = dict(
+        dxf_path="input.dxf",
+        width_mm=3200,
+        height_mm=1600,
+        process="waterjet",
+        kerf_mm=0,
+        pairing=True,
+        ordered_pairing_parameters={"small_area_ratio": 0.4},
+    )
+    request = JobCreateRequest(**base)
+    assert request.ordered_pairing_parameters == {"small_area_ratio": 0.4}
+
+    with pytest.raises(ValueError, match="requires pairing=true"):
+        JobCreateRequest(**{**base, "pairing": False})
+    with pytest.raises(ValueError, match="requires process=waterjet"):
+        JobCreateRequest(
+            **{
+                **base,
+                "process": "bridge",
+                "kerf_mm": 5,
+                "rotation_degrees": [0, 90],
+                "free_rotation": False,
+                "oversize_width_mm": 0,
+                "oversize_height_mm": 0,
+                "usable_includes_oversize": False,
+                "circular_saw_enabled": False,
+            }
+        )
+    with pytest.raises(ValueError, match="unknown ordered pairing"):
+        JobCreateRequest(
+            **{
+                **base,
+                "ordered_pairing_parameters": {"unknown": 1.0},
+            }
+        )
+
+
+def test_job_manager_resolves_and_persists_ordered_pairing_parameters(
+    tmp_path,
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        "src.agent_runtime.build_tool_handlers",
+        lambda context: _ok_handlers(),
+    )
+    payload = _job_request(tmp_path).model_dump()
+    payload.update(
+        {
+            "process": "waterjet",
+            "kerf_mm": 0,
+            "free_rotation": True,
+            "pairing": True,
+            "candidate_mode": "bbox",
+            "ordered_pairing_parameters": {
+                "small_area_ratio": 0.39,
+            },
+        }
+    )
+    request = JobCreateRequest(**payload)
+    manager = JobManager(tmp_path)
+    runtime = manager.create(request, run_in_background=False)
+
+    effective = runtime.context.ordered_pairing_parameters
+    rule = DEFAULT_RULE_REGISTRY.active()
+    assert effective["small_area_ratio"] == 0.39
+    assert (
+        effective["complementary_min_fill"]
+        == rule.module_nesting_policy.parameters.complementary_min_fill
+    )
+    stored = manager.job_repository.get(runtime.session_id)
+    assert (
+        stored["request"]["ordered_pairing_parameters"]
+        == effective
+    )
 
 
 def _ok_handlers():

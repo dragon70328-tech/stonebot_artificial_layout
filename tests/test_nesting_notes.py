@@ -90,7 +90,7 @@ def test_notes_contain_sheet_part_rule_and_process_parameters():
 
     assert "大板数量: 1" in joined
     assert "规格件数量: 1" in joined
-    assert "规则集: stonebot-core/r1" in joined
+    assert "规则集: stonebot-core/r4" in joined
     assert DEFAULT_RULE_REGISTRY.active().content_digest() in joined
     assert "策略目标: V1" in joined
     assert "加工方式: 桥切 (bridge)" in joined
@@ -99,6 +99,27 @@ def test_notes_contain_sheet_part_rule_and_process_parameters():
     assert "大板让尺: 20 x 10 mm" in joined
     assert "旋转策略: [0,90]" in joined
     assert "排板版本: nr-test" in joined
+
+
+def test_notes_record_effective_ordered_pairing_parameters():
+    lines = build_nesting_notes(
+        _result(),
+        rule_version=DEFAULT_RULE_REGISTRY.active(),
+        optimizer={
+            "trials": 1,
+            "quick": True,
+            "pairing": True,
+            "ordered_pairing_parameters": {
+                "small_area_ratio": 0.38,
+                "complementary_min_fill": 0.9,
+            },
+        },
+    )
+    ordered = [line for line in lines if line.startswith("有序配对参数:")]
+    assert ordered == [
+        "有序配对参数: complementary_min_fill=0.9, "
+        "small_area_ratio=0.38"
+    ]
 
 
 def test_nested_dxf_writes_non_overlapping_notes_and_reads_them_back(
@@ -115,6 +136,8 @@ def test_nested_dxf_writes_non_overlapping_notes_and_reads_them_back(
     assert notes_overlap_errors(doc) == []
     style = doc.styles.get(NOTES_TEXT_STYLE)
     assert style.dxf.font.casefold() == NOTES_FONT
+    assert style.has_extended_font_data
+    assert style.get_extended_font_data() == ("SimHei", False, False)
     assert verify_nested_dxf(
         output,
         sheets_payload_from_result(result),
@@ -123,6 +146,45 @@ def test_nested_dxf_writes_non_overlapping_notes_and_reads_them_back(
     recovered, auditor = recover.readfile(output)
     assert recovered.dxfversion == "AC1027"
     assert not auditor.has_errors
+
+
+def test_sheet_border_labels_include_material_code_and_sequence(tmp_path):
+    sheets = []
+    for index, material in enumerate(("01B", "02B", "02B"), start=1):
+        part = _part()
+        part.id = index
+        part.number = f"{material}-{index}"
+        part.original_number = material
+        part.material_group = material
+        sheets.append(
+            Sheet(
+                index=index,
+                width=1000,
+                height=800,
+                thickness=20,
+                parts=[part],
+            )
+        )
+    result = NestingResult(
+        sheets=sheets,
+        unit="metric",
+        total_parts=3,
+        total_sheets=3,
+        total_part_area=sum(sheet.used_area for sheet in sheets),
+        total_sheet_area=sum(sheet.total_area for sheet in sheets),
+    )
+    output = tmp_path / "material_labels.dxf"
+
+    write_nested_dxf(result, str(output))
+    doc = ezdxf.readfile(output)
+    labels = [
+        entity.dxf.text
+        for entity in doc.modelspace()
+        if entity.dxftype() == "TEXT"
+        and entity.dxf.layer == "SHEET_BORDER"
+    ]
+
+    assert labels == ["01B-01", "02B-01", "02B-02"]
 
 
 def test_readback_rejects_missing_or_moved_notes(tmp_path):

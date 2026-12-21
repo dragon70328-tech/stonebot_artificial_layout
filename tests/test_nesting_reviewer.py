@@ -219,7 +219,11 @@ def test_numbered_dxf_marks_forced_closure_parts(tmp_path):
     plain = _rect(900, 0, 700, 400, "02B-18")
 
     path = tmp_path / "numbered.dxf"
-    write_numbered_parts_dxf([part, plain], str(path))
+    write_numbered_parts_dxf(
+        [part, plain],
+        str(path),
+        include_closure_checks=True,
+    )
 
     doc = ezdxf.readfile(path)
     check = [e for e in doc.modelspace() if e.dxf.layer == "CHECK_CLOSURE"]

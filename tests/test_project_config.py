@@ -3,6 +3,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import main as app
+import pytest
 from src.project_config import ProjectConfig
 from src.project_config import QUALITY_PRESETS, apply_quality_to_optimizer
 
@@ -54,6 +55,20 @@ def test_project_config_loads_nested_json():
     assert config.profile.min_gap == 5.0
     assert config.optimizer.seed == 7
     assert config.reader.layers == ["ST-01"]
+
+
+def test_project_config_loads_ordered_pairing_parameters():
+    config = ProjectConfig.from_dict({
+        "sheet": {"width": 1200.0, "height": 800.0},
+        "profile": {"processing_class": "waterjet_laser"},
+        "optimizer": {
+            "pairing": True,
+            "ordered_pairing_parameters": {"small_area_ratio": 0.34},
+        },
+    })
+    assert config.optimizer.ordered_pairing_parameters == {
+        "small_area_ratio": 0.34,
+    }
 
 
 def test_project_config_to_nesting_profile():
@@ -122,13 +137,18 @@ def test_cli_overrides_apply_to_project_config():
         budget=180.0,
         quick=False,
         pairing=True,
+        ordered_pairing_parameters={"small_area_ratio": 0.36},
         include_unnumbered=True,
         layers="ST-02",
         exclude_layers="DIM,PHANTOM",
         kerf=3.0,
         sheet_oversize="25,35",
     )
-    app.apply_cli_overrides_to_project_config(config, args)
+    app.apply_cli_overrides_to_project_config(
+        config,
+        args,
+        ordered_pairing_parameters={"small_area_ratio": 0.36},
+    )
 
     assert config.sheet.special_size == (3300.0, 1650.0)
     assert config.profile.processing_class == "waterjet_laser"
@@ -138,8 +158,75 @@ def test_cli_overrides_apply_to_project_config():
     assert config.profile.slide_to_edge is False
     assert config.profile.align_edges is False
     assert config.optimizer.pairing is True
+    assert config.optimizer.ordered_pairing_parameters == {
+        "small_area_ratio": 0.36,
+    }
     assert config.reader.skip_unnumbered is False
     assert config.reader.layers == ["ST-02"]
     assert config.reader.exclude_layers == ["DIM", "PHANTOM"]
     assert config.sheet.kerf_mm == 3.0
     assert config.sheet.sheet_oversize == (25.0, 35.0)
+
+
+def test_cli_parser_resolves_ordered_pairing_parameters_json():
+    parsed = app.parse_ordered_pairing_parameters(
+        '{"small_area_ratio": 0.4, "complementary_min_fill": 0.9}'
+    )
+    assert parsed["small_area_ratio"] == 0.4
+    assert parsed["complementary_min_fill"] == 0.9
+    assert parsed["complementary_min_contact_mm"] == 200.0
+
+    with pytest.raises(ValueError, match="JSON 对象"):
+        app.parse_ordered_pairing_parameters("[1, 2]")
+    with pytest.raises(ValueError, match="unknown ordered pairing"):
+        app.parse_ordered_pairing_parameters('{"unknown": 1}')
+
+
+def test_run_with_config_forwards_ordered_pairing_parameters(monkeypatch):
+    config = ProjectConfig.from_dict({
+        "sheet": {"width": 1200.0, "height": 800.0, "kerf_mm": 0},
+        "profile": {"processing_class": "waterjet_laser"},
+        "optimizer": {
+            "pairing": True,
+            "ordered_pairing_parameters": {"small_area_ratio": 0.33},
+        },
+    })
+    captured = {}
+
+    def fake_run(_path, _width, _height, _thickness, _unit, **kwargs):
+        captured.update(kwargs)
+        return {}
+
+    monkeypatch.setattr(app, "run", fake_run)
+    app.run_with_config("input.dxf", config)
+    assert captured["ordered_pairing_parameters"] == {
+        "small_area_ratio": 0.33,
+    }
+
+
+def test_cli_rejects_ordered_pairing_parameters_for_list_nesting(
+    tmp_path,
+    monkeypatch,
+    capsys,
+):
+    input_path = tmp_path / "list.xlsx"
+    input_path.write_bytes(b"not parsed because the option gate runs first")
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "main.py",
+            str(input_path),
+            "2400",
+            "1200",
+            "--list-nest",
+            "--pairing",
+            "--ordered-pairing-parameters",
+            '{"small_area_ratio": 0.4}',
+        ],
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        app.main()
+
+    assert exc.value.code == 1
+    assert "不适用于清单排板" in capsys.readouterr().out

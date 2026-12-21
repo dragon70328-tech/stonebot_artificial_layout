@@ -20,7 +20,7 @@ CAD_OUTPUT_PROFILES: dict[str, CadOutputProfile] = {
         dxf_version="AC1027",
         codepage="ANSI_1252",
         encoding="utf-8",
-        notes_font="simsun.ttc",
+        notes_font="simhei.ttf",
     ),
     "autocad2023_chinese": CadOutputProfile(
         name="autocad2023_chinese",

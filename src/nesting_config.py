@@ -241,15 +241,60 @@ def normalize_nesting_config(
             "LOW_FILL_REQUIRES_DEEPNEST",
             "低填充板重排只适用于水刀或激光。",
         )
-    if config.get("candidate_mode", "bbox") == "nfp_lite" and process == "bridge":
+    if (
+        config.get("candidate_mode", "bbox") in {"nfp_lite", "contact_blocks"}
+        and process == "bridge"
+    ):
         raise NestingConfigurationError(
             "NFP_REQUIRES_DEEPNEST",
-            "NFP-lite 候选只适用于水刀或激光。",
+            "NFP-lite / contact_blocks 候选只适用于水刀或激光。",
         )
     if config.get("low_fill_rework") and config.get("pairing"):
         raise NestingConfigurationError(
             "INCOMPATIBLE_OPTIONS", "低填充重排不能与 pairing 同时启用。"
         )
+
+    pairing_enabled = bool(config.get("pairing", False))
+    ordered_supplied = (
+        "ordered_pairing_parameters" in config
+        and config.get("ordered_pairing_parameters") is not None
+    )
+    if ordered_supplied and not pairing_enabled:
+        raise NestingConfigurationError(
+            "ORDERED_PAIRING_REQUIRES_PAIRING",
+            "ordered_pairing_parameters 只能在 pairing=true 时使用。",
+        )
+    if ordered_supplied and process == "bridge":
+        raise NestingConfigurationError(
+            "ORDERED_PAIRING_REQUIRES_DEEPNEST",
+            "ordered_pairing_parameters 只适用于水刀或激光配对排板。",
+        )
+    effective_ordered = None
+    if pairing_enabled and process in {"waterjet", "laser"}:
+        try:
+            from src.ordered_pair_nesting import (
+                resolve_ordered_pairing_parameters,
+            )
+
+            effective_ordered = resolve_ordered_pairing_parameters(
+                (
+                    config.get("ordered_pairing_parameters")
+                    if ordered_supplied
+                    else None
+                ),
+                rule=rule,
+            )
+        except (TypeError, ValueError) as exc:
+            raise NestingConfigurationError(
+                "INVALID_ORDERED_PAIRING_PARAMETERS",
+                f"有序配对参数无效: {exc}",
+            ) from exc
+    if effective_ordered is not None:
+        # Persist the fully resolved map, not just the sparse overrides, so
+        # manifests, revisions and reports always record effective values.
+        config["ordered_pairing_parameters"] = effective_ordered.as_dict()
+    else:
+        config.pop("ordered_pairing_parameters", None)
 
     try:
         config["cad_output_profile"] = resolve_cad_output_profile(

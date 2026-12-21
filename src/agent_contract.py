@@ -241,6 +241,7 @@ def agent_contract(profile: str = "full") -> dict[str, Any]:
                     "full_tool": "stonebot_confirm_drawing",
                     "compact_tool": "stonebot_advance_until_gate",
                     "requires_explicit_user_confirmation": True,
+                    "requires_numbering_choice_before_drawing": True,
                 },
                 {
                     "gate": "nesting",
@@ -256,6 +257,10 @@ def agent_contract(profile: str = "full") -> dict[str, Any]:
                     "compact_tool": "stonebot_advance_until_gate",
                     "requires_explicit_user_confirmation": True,
                     "requires_user_selected_output_directory": True,
+                    "requires_material_summary_choice": True,
+                    "optional_deliverable_choice": (
+                        "include_material_summary"
+                    ),
                 },
             ],
             "start_tools": {
@@ -293,8 +298,16 @@ def agent_contract(profile: str = "full") -> dict[str, Any]:
                 "numbered_dxf",
                 "nested_dxf",
             ],
+            "material_summary_default": "disabled",
+            "material_summary_requires_user_request": True,
             "word_report_default": "disabled",
             "word_report_requires_user_request": True,
+            "numbering_choice_required_before_numbered_dxf": True,
+            "numbered_dxf_default_content": [
+                "recognized_geometry",
+                "user_confirmed_codes",
+            ],
+            "numbered_dxf_optional_content_requires_user_request": True,
             "internal_staging_is_not_delivery": True,
             "geometry_transport": "plugin_internal_only",
             "guided_profile": "workflow",

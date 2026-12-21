@@ -27,12 +27,10 @@ Desktop.ini
 uploads/
 _flask_err.log
 
-# output: only keep numbered inspection, nesting result, report
-output/*.dxf
-output/*.json
-!output/*_numbered_原位.dxf
-!output/*_nested_*.dxf
-!output/*_report_*.json
+# Runtime outputs contain customer geometry and stay local. Curated evidence
+# belongs in Markdown/JSON summaries under _analysis or docs, never the raw
+# delivered DXF/XLSX files.
+output/
 
 .env
 scripts/dev_env.ps1

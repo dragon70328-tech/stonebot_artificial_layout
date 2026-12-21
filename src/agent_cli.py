@@ -65,7 +65,9 @@ def build_initial_plan(
     numbered_path: str,
     *,
     skip_unnumbered: bool,
+    numbered_dxf_options: dict[str, Any] | None = None,
 ) -> list[ToolCall]:
+    write_args = {"path": numbered_path, **(numbered_dxf_options or {})}
     return [
         ToolCall("analyze_drawing", {"path": dxf_path}),
         ToolCall("match_profile", {"path": dxf_path}),
@@ -80,7 +82,7 @@ def build_initial_plan(
                 ),
             },
         ),
-        ToolCall("write_numbered_dxf", {"path": numbered_path}),
+        ToolCall("write_numbered_dxf", write_args),
     ]
 
 
@@ -105,27 +107,33 @@ def plan_after_confirmation(
     low_fill_threshold: float = 0.6,
     candidate_mode: str = "bbox",
     certified: bool = False,
+    ordered_pairing_parameters: dict[str, Any] | None = None,
 ) -> list[ToolCall]:
+    nest_args: dict[str, Any] = {
+        "sheet_width": width_mm,
+        "sheet_height": height_mm,
+        "thickness": thickness_mm,
+        "trials": trials,
+        "seed": seed,
+        "budget": budget,
+        "quick": quick,
+        "certified": certified,
+        "pairing": pairing,
+        "beam": beam,
+        "beam_width": beam_width,
+        "compress": compress,
+        "rect_fast": rect_fast,
+        "low_fill_rework": low_fill_rework,
+        "low_fill_threshold": low_fill_threshold,
+        "candidate_mode": candidate_mode,
+    }
+    if ordered_pairing_parameters is not None:
+        nest_args["ordered_pairing_parameters"] = dict(
+            ordered_pairing_parameters
+        )
     nest_call = ToolCall(
         "nest_parts",
-        {
-            "sheet_width": width_mm,
-            "sheet_height": height_mm,
-            "thickness": thickness_mm,
-            "trials": trials,
-            "seed": seed,
-            "budget": budget,
-            "quick": quick,
-            "certified": certified,
-            "pairing": pairing,
-            "beam": beam,
-            "beam_width": beam_width,
-            "compress": compress,
-            "rect_fast": rect_fast,
-            "low_fill_rework": low_fill_rework,
-            "low_fill_threshold": low_fill_threshold,
-            "candidate_mode": candidate_mode,
-        },
+        nest_args,
     )
     if stage == WorkflowStage.AUDITED.value:
         return [
@@ -170,6 +178,7 @@ def run_agent_mode(
     low_fill_threshold: float = 0.6,
     candidate_mode: str = "bbox",
     certified: bool = False,
+    ordered_pairing_parameters: dict[str, Any] | None = None,
 ) -> int:
     from src.agent_runtime import AgentRuntime
 
@@ -197,6 +206,7 @@ def run_agent_mode(
             low_fill_rework=low_fill_rework,
             low_fill_threshold=low_fill_threshold,
             candidate_mode=candidate_mode,
+            ordered_pairing_parameters=ordered_pairing_parameters,
             output_dir=output_dir,
         )
     except (LLMError, ValueError) as exc:

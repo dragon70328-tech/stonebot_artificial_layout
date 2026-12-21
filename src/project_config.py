@@ -73,6 +73,7 @@ class OptimizerConfig:
     budget_seconds: float = 180.0
     quick: bool = False
     pairing: bool = False
+    ordered_pairing_parameters: dict[str, float] | None = None
     quality: str = "best"
 
 
@@ -216,6 +217,12 @@ class ProjectConfig:
                     )
                 ),
                 pairing=bool(optimizer_data.get("pairing", False)),
+                ordered_pairing_parameters=(
+                    dict(optimizer_data["ordered_pairing_parameters"])
+                    if optimizer_data.get("ordered_pairing_parameters")
+                    is not None
+                    else None
+                ),
                 quality=str(optimizer_data.get("quality", "best")),
             ),
             reader=ReaderConfig(

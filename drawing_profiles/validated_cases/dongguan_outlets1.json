@@ -26,12 +26,12 @@
   "expected_counts": {
     "panels": 776,
     "holes": 0,
-    "numbers": 53
+    "numbers": 60
   },
   "known_deltas": {
     "numbers": {
       "actual": 776,
-      "reason": "历史 53 是早期候选编号统计口径；当前门禁按已匹配到 original_number 的面板数统计。画像的 751 个箱号标签和 25 个编号标签均落在石材分缝面板内，实际 776 件均获得原编号。"
+      "reason": "60 是保留原始编码后的唯一材料/形状编码数（35 种重复标准码 + 25 种独立异形码）；当前件数门禁按已匹配到 original_number 的面板数统计，实际 776 件均获得原编码。"
     }
   },
   "audit_ignore_rules": [],
@@ -39,5 +39,5 @@
     "24E3"
   ],
   "source_sha256": "aa2bbfc43910e43adeccb89903299b75c3508b385d2bea4046f9c7a0f7d3ebd1",
-  "notes": "Dongguan Outlets 1 validated read profile; duplicate unlabeled panel 24E3 is excluded."
+  "notes": "Dongguan Outlets 1 validated read profile; duplicate unlabeled panel 24E3 is excluded; raw label hyphens distinguish repeated standard shapes from unique irregular parts."
 }

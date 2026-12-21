@@ -92,6 +92,8 @@ def _gate(
     job_id: str,
     gate: str | None,
     output_directory: str | None = None,
+    *,
+    include_material_summary: bool | None = None,
 ) -> dict[str, Any]:
     arguments = {
         "job_id": job_id,
@@ -101,6 +103,8 @@ def _gate(
         arguments["gate"] = gate
     if output_directory is not None:
         arguments["output_directory"] = output_directory
+    if include_material_summary is not None:
+        arguments["include_material_summary"] = include_material_summary
     return _structured(
         call(
             request_id,
@@ -185,6 +189,7 @@ def _run_direct(profile: str, root: Path) -> dict[str, Any]:
         job_id,
         "final",
         str(delivery),
+        include_material_summary=True,
     )
     return _business_signature(analyzed, nested, validated, completed)
 
@@ -276,7 +281,14 @@ def _run_remote(root: Path) -> dict[str, Any]:
             job_id = analyzed["job_id"]
             nested = _gate(call, 3, job_id, None)
             validated = _gate(call, 4, job_id, None)
-            completed = _gate(call, 5, job_id, None, "delivery")
+            completed = _gate(
+                call,
+                5,
+                job_id,
+                None,
+                "delivery",
+                include_material_summary=True,
+            )
             return _business_signature(
                 analyzed,
                 nested,
